@@ -233,9 +233,12 @@ static void responses(void)
 		if (m->what == ANSWER) {
 			answer_pending = false;
 			if (!m->ok && solving) {
-				answer[0] = 0;
-				set_text_if(entered, "");
-				set_text_if(feedback, "Not quite. Try again.");
+				if (m->incorrect) {
+					answer[0] = 0;
+					set_text_if(entered, "");
+				}
+				set_text_if(feedback, m->incorrect ? "Not quite. Try again."
+								   : "Could not stop. Try again.");
 				lv_obj_set_style_text_color(feedback, lv_color_hex(RED), 0);
 			}
 		} else {

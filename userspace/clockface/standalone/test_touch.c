@@ -5,9 +5,13 @@
 #define RUNTIME_DIR "./"
 #define main device_main
 #include <stdatomic.h>
+#include <stdbool.h>
 static atomic_int stop_requests;
+static atomic_bool reject_answer;
 static char *http_sync_req(const char *method, const char *path, const char *body)
 {
+	if (body && strstr(body, "\"answer\""))
+		return strdup(reject_answer ? "{\"ok\": false}" : "{\"ok\": true, \"correct\": false}");
 	if (body && strstr(body, "\"stop\""))
 		stop_requests++;
 	if (!strcmp(method, "GET"))
@@ -127,6 +131,19 @@ int main(void)
 	assert(!strcmp(answer, "1"));
 	tap(470, 412, HOME);
 	assert(!*answer);
+	for (int rejected = 0; rejected <= 1; rejected++) {
+		reject_answer = rejected;
+		tap(453, 60, HOME);
+		tap(713, 413, HOME);
+		for (int tries = 0; answer_pending && tries < 100; tries++) {
+			usleep(1000);
+			responses();
+		}
+		assert(!answer_pending);
+		assert(!strcmp(answer, rejected ? "1" : ""));
+		assert(!strcmp(lv_label_get_text(feedback),
+			       rejected ? "Could not stop. Try again." : "Not quite. Try again."));
+	}
 	fixture(
 	    ALARM_FILE,
 	    "state=snoozed\nlabel=Morning\nmath_idx=0\nmath_total=3\nmath_q=9 × 7 + 14\nsnoozes_left=0\n");

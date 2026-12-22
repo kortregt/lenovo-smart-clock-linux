@@ -292,7 +292,7 @@
       <div id="amSpSelected" class="muted" style="margin-top:6px"></div>
       <input type="hidden" id="amSpUri">
       <input type="hidden" id="amSpName">
-      <div class="list-row" style="margin-top:6px">
+      <div id="shuffleRow" class="list-row" style="margin-top:6px">
         <span>Shuffle Playlist</span>
         <label class="switch"><input type="checkbox" id="amDaily" checked><span class="slider"></span></label>
       </div>
@@ -497,7 +497,7 @@ async function refresh(force) {
   alEl.replaceChildren();
   (cfg.alarms || []).forEach(a => {
     const src = a.source_type === 'spotify'
-      ? ('🎵 ' + (a.spotify_name || a.spotify_uri) + (a.daily_new_song ? ' · Shuffle' : ''))
+      ? ('🎵 ' + (a.spotify_name || a.spotify_uri) + (a.daily_new_song && !a.spotify_uri?.includes(':track:') ? ' · Shuffle' : ''))
       : ('🔔 ' + a.sound_file);
     const mathBadge = a.math && a.math !== 'off' ? (' · Math: ' + a.math) : '';
     const cb = el('input', { type: 'checkbox' });
@@ -547,6 +547,10 @@ async function refresh(force) {
       onclick: () => saveSetting({ accent: c }),
     }));
   });
+  renderSettings(cfg);
+}
+
+function renderSettings(cfg) {
   document.getElementById('setWxBg').checked = cfg.weather_bg !== false;
   document.getElementById('setAnim').checked = cfg.clock_anim !== false;
   document.getElementById('setNight').checked = cfg.night_mode_auto !== false;
@@ -558,8 +562,16 @@ async function refresh(force) {
 }
 
 async function saveSetting(obj) {
-  await api('/api/settings', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(obj) });
-  toast('Saved'); refresh(true);
+  try {
+    await api('/api/settings', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(obj) });
+    toast('Saved');
+  } catch {
+    if (STATE) renderSettings(STATE.config);
+    toast('Could not save. Check your connection and try again.');
+  } finally {
+    lastSig = '';
+    await refresh(true);
+  }
 }
 async function toggleAlarm(id, cb) {
   const enabled = cb.checked;
@@ -722,7 +734,7 @@ function pickTargetAlarm(uri, name, type) {
   const list = document.getElementById('targetList');
   list.replaceChildren();
   const cfg = STATE.config;
-  const override = { enabled:true, source_type: 'spotify', spotify_uri: uri, spotify_name: name, spotify_type: type, daily_new_song: true };
+  const override = { enabled:true, source_type: 'spotify', spotify_uri: uri, spotify_name: name, spotify_type: type, daily_new_song: type !== 'track' };
   if (cfg.alarms.length < 6) list.appendChild(el('button', { class: 'btn primary', style: 'width:100%;margin-bottom:10px', onclick: () => {
     document.getElementById('targetModal').classList.remove('open');
     openAlarmModal(null, override);
@@ -753,10 +765,16 @@ function populatePlaylistSelect(curUri, curName) {
   if (curUri) s.value = curUri;
   document.getElementById('amSpSelected').textContent = curName ? ('Selected: ' + curName) : '';
 }
+function setShuffle(uri, enabled) {
+  const track = (uri || '').includes(':track:');
+  document.getElementById('shuffleRow').style.display = track ? 'none' : 'flex';
+  document.getElementById('amDaily').checked = !track && enabled;
+}
 function onPickSpPlaylist() {
   const s = document.getElementById('amSpPlaylist');
   if (s.value) {
     const nm = s.options[s.selectedIndex].textContent;
+    setShuffle(s.value, true);
     document.getElementById('amSpUri').value = s.value;
     document.getElementById('amSpName').value = nm;
     document.getElementById('amSpSelected').textContent = 'Selected: ' + nm;
@@ -809,7 +827,7 @@ async function openAlarmModal(id, override) {
   populatePlaylistSelect(a.spotify_uri, a.spotify_name);
   document.getElementById('amSpUri').value = a.spotify_uri || '';
   document.getElementById('amSpName').value = a.spotify_name || '';
-  document.getElementById('amDaily').checked = a.daily_new_song !== false;
+  setShuffle(a.spotify_uri, a.daily_new_song !== false);
   document.getElementById('amMath').value = a.math || 'off';
   document.getElementById('amVol').value = a.volume || 65;
   document.getElementById('amVolLbl').textContent = (a.volume || 65) + '%';

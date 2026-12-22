@@ -348,7 +348,7 @@ enum ack { SILENT, SAVE_ALARM, UPDATE_LIST, ANSWER, LIKE, ADD_TRACK, START_PLAY,
 struct mutation {
 	char path[80], body[2048];
 	enum ack what;
-	bool ok;
+	bool ok, incorrect;
 	struct mutation *next;
 };
 static struct mutation *outgoing[2], *finished;
@@ -371,7 +371,8 @@ static void *post_thread(void *arg)
 		m->next = NULL;
 		pthread_mutex_unlock(&http_mu);
 		char *res = http_sync_req("POST", m->path, m->body);
-		m->ok = res && strstr(res, "\"ok\": true") && !strstr(res, "\"correct\": false");
+		m->incorrect = res && strstr(res, "\"correct\": false");
+		m->ok = res && strstr(res, "\"ok\": true") && !m->incorrect;
 		free(res);
 		pthread_mutex_lock(&http_mu);
 		enqueue(&finished, m);

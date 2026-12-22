@@ -60,6 +60,7 @@ WEB_UI_FILE = "/usr/local/share/smartclock/web_ui.html"
 
 LIBRESPOT_URL = "http://127.0.0.1:3678"
 VOLUME_BIN = "/usr/local/bin/clock-volume"
+PLAY_TIMEOUT = 10
 SNOOZE_SECONDS = 540
 RING_MAX_SECONDS = 1800
 DUCK_VOLUME = 30
@@ -860,7 +861,7 @@ def spotify_alarm(a, stop):
             if code != 200 or stop.is_set():
                 return
         alarm_runtime["started_spotify"] = True
-        code, _ = spotify_api("/player/play", "POST", {"uri": uri}, timeout=10)
+        code, _ = spotify_api("/player/play", "POST", {"uri": uri}, timeout=PLAY_TIMEOUT)
     # A cold connection can buffer before the first audible sample.
     deadline = time.monotonic() + 14
     previous = None
@@ -1215,6 +1216,8 @@ def validate_alarm(fields, old=None):
     if not valid_name(a["sound_file"]) or not valid_name(a["fallback_sound"]):
         raise ValueError("Select an alarm sound")
     a["spotify_uri"] = spotify_uri(a["spotify_uri"])
+    if a["spotify_uri"].startswith("spotify:track:"):
+        a["daily_new_song"] = False
     if a["source_type"] == "spotify" and not re.fullmatch(r"spotify:((track|playlist):[A-Za-z0-9]{1,64}|collection:tracks)", a["spotify_uri"]):
         raise ValueError("Choose a Spotify song or playlist")
     return a
@@ -1440,7 +1443,7 @@ class ClockHandler(http.server.BaseHTTPRequestHandler):
                 owner = (p.get("owner_username") or "").lower()
                 can_edit = p.get("can_edit", bool(p.get("collaborative")) or (bool(me) and owner == me))
                 items.append({
-                    "uri": p.get("uri", ""),
+                    "uri": spotify_uri(p.get("uri", "")),
                     "name": p.get("name", "Untitled"),
                     "track_count": p.get("length", p.get("track_count", 0)),
                     "owner": p.get("owner_username", ""),
@@ -1539,7 +1542,7 @@ class ClockHandler(http.server.BaseHTTPRequestHandler):
                     continue
                 cnt = p.get("length", p.get("track_count", 0))
                 sub = f"{cnt} tracks" if cnt else "Playlist"
-                lines.append(f"{sanitize_pipe(p.get('uri',''))}|{sanitize_pipe(p.get('name','Untitled'))}|{sub}")
+                lines.append(f"{sanitize_pipe(spotify_uri(p.get('uri','')))}|{sanitize_pipe(p.get('name','Untitled'))}|{sub}")
             self.send_text("\n".join(lines) + "\n")
             return
 
@@ -1802,7 +1805,7 @@ class ClockHandler(http.server.BaseHTTPRequestHandler):
             payload = {"uri": uri}
             if skip:
                 payload["skip_to_uri"] = skip
-            code, res = spotify_api("/player/play", method="POST", payload=payload, timeout=4)
+            code, res = spotify_api("/player/play", method="POST", payload=payload, timeout=PLAY_TIMEOUT)
             return {"ok": code == 200, "result": res}
 
         if path == "/api/spotify/control":

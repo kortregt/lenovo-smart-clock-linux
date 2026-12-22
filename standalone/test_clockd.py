@@ -413,6 +413,17 @@ class TestClock(unittest.TestCase):
                 self.assertEqual(d.config, before)
         self.assertEqual(json.loads(Path(d.CONFIG_FILE).read_text()), before)
 
+    def test_manual_playback_and_song_selection(self):
+        d.spotify_api.return_value = (200, {"items": [{"uri":"spotify:user:listener:playlist:abc"}]})
+        playlist = self.request("spotify/playlists")["items"][1]
+        self.assertEqual(playlist["uri"], "spotify:playlist:abc")
+        self.request("spotify/play", {"uri":playlist["uri"], "shuffle":True})
+        self.assertEqual(d.spotify_api.call_args.args[0], "/player/play")
+        self.assertEqual(d.spotify_api.call_args.kwargs["timeout"], 10)
+        song = self.request("alarms", {"id":1, "source_type":"spotify", "spotify_uri":"spotify:track:test",
+                                       "daily_new_song":True})["alarms"][0]
+        self.assertFalse(song["daily_new_song"])
+
     def test_weather(self):
         d.config["location"] = {"lat": 0, "lon": 0, "city": "Test"}
         daily = {k: [value]*5 for k, value in {"time": "2026-01-01", "weather_code": 71,
