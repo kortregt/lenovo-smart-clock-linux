@@ -1,90 +1,89 @@
-# Lenovo Smart Clock (gen 1) — running plain Linux
+# SmartClockOS for the Lenovo Smart Clock
 
-The Lenovo Smart Clock (CD-24501F, codename "sparrow") was a Google Assistant alarm clock
-running **Android Things**. Google and Lenovo have ended support, and the Google Home app
-no longer manages it. This project replaces Android Things with a small **Alpine Linux**
-system, built on the clock's own 4.4 kernel, so it can be reused (the goal here is Home
-Assistant) without any Google services.
+SmartClockOS turns the first-generation **Lenovo Smart Clock (CD-24501F)** into a
+**[standalone alarm clock](standalone/README.md)** running Alpine Linux. Set alarms on the
+touchscreen, wake up to a local sound or Spotify, and manage the clock from a phone
+browser. The clock runs its own alarm scheduler without a Home Assistant server.
 
-Everything below was worked out on one unit, from a Mac, without opening the case or
-soldering anything. A USB-A-to-USB-A cable is the only extra hardware.
+[Daily use](standalone/README.md#daily-use) ·
+[Build and install](standalone/README.md#build-and-update) ·
+[Set up Spotify](standalone/SOLOIST.md)
 
-For a bedside clock without a Home Assistant server, see the optional [standalone alarm clock](standalone/README.md) with local sounds, Spotify, weather and customizable faces.
+![Flip clock face](standalone/overlay/usr/local/share/clock/thumbs/flip.png)
+![Horizon clock face](standalone/overlay/usr/local/share/clock/thumbs/horizon.png)
+![Watch Analog clock face](standalone/overlay/usr/local/share/clock/thumbs/watch_analog.png)
+![Nixie clock face](standalone/overlay/usr/local/share/clock/thumbs/nixie.png)
 
-## Status
+## Using the clock
 
-| Area | Status | Notes |
-|---|---|---|
-| Bootloader + AVB unlock | ✅ | Public leaked AVB unlock key; see [01](docs/01-unlocking.md) |
-| Full eMMC backup / restore | ✅ | mtkclient over the BootROM; see [02](docs/02-backup.md) |
-| Kernel built from source | ✅ | Google's release, GCC 4.9, stock config; see [03](docs/03-kernel.md) |
-| Custom kernel + initramfs boots | ✅ | Needs two kernel patches; see [04](docs/04-booting-a-custom-kernel.md) |
-| Root shell over USB (no UART) | ✅ | USB gadget serial + network; see [05](docs/05-usb-and-alpine.md) |
-| Alpine Linux as the default OS | ✅ | Slot B; stock Android stays on slot A; see [05](docs/05-usb-and-alpine.md) |
-| Wi-Fi (MT7668) | ✅ | Vendor module + firmware; see [06](docs/06-wifi.md) |
-| Speaker + microphones | ✅ | Amp and ADC replayed from the stock app (the mics record, but nothing uses them yet); see [07](docs/07-audio.md) |
-| Display | ✅ | Plain `/dev/fb0` (kernel patch 0004); panel mounted sideways; see [08](docs/08-display.md) |
-| Clock face | ✅ | LVGL: time (12 or 24 h), date, weather, next alarm; see [08](docs/08-display.md#the-clock-face) |
-| Automatic brightness | ✅ | Light sensor → backlight, smooth fades, dim at night; see [08](docs/08-display.md#automatic-brightness) |
-| Touchscreen | ✅ | Tap for the forecast, long-press for the alarms, now-playing controls; see [08](docs/08-display.md#touch) |
-| Buttons + mic switch | ✅ | Volume up/down (hardware amp volume), snooze; combos configurable; see [07](docs/07-audio.md#volume-and-buttons) |
-| Accelerometer | ✅ | Taps on the case: a double tap snoozes or lights the screen; see [07](docs/07-audio.md#taps-on-the-case-accelerometer) |
-| Bluetooth | ✅ | Bluetooth speaker (A2DP sink, SBC/AAC) through a relay to BlueZ; hands-free calls don't work (the call audio never reaches Linux); see [10](docs/10-bluetooth.md) |
-| Home Assistant | ✅ | Weather and forecast, music, alarms (helpers, a dashboard card, a next-alarm sensor); see [09](docs/09-home-assistant.md) |
-| Music | ✅ | Music Assistant player (squeezelite, Spotify Connect via MA); one volume shared with the buttons; see [09](docs/09-home-assistant.md#music-music-assistant) |
-| Now playing | ✅ | Cover, title, progress and touch controls; see [09](docs/09-home-assistant.md#now-playing) |
-| Alarms | ✅ | Set in Home Assistant or on the clock, ring offline too; music or a built-in sound, fade-in, snooze; see [09](docs/09-home-assistant.md#alarms) |
+Tap the time to open **Alarms, Music, Forecast, Faces, Night mode** or **Settings**.
+Swipe for the forecast or long-press the time to browse [all 12 clock faces](standalone/overlay/usr/local/share/clock/thumbs/).
 
-A reference of every chip, bus address, GPIO and partition found along the way is in
-[docs/hardware.md](docs/hardware.md).
+- **Alarms** — Set up to six alarms. Choose repeat days, a sound and an optional math
+  challenge. Each snooze lasts nine minutes. Math alarms allow one snooze.
+- **Sounds** — Use a built-in chime or upload your own audio from your phone. If a
+  Spotify alarm fails to start or stalls, the clock plays a local sound.
+- **Music** — Search Spotify, browse playlists and Liked Songs, then choose **Play now**
+  or **Wake to this song**. [Spotify Soloist](standalone/SOLOIST.md) streams directly
+  on the clock after pairing. The phone can disconnect. The clock also works as a
+  [Bluetooth speaker](docs/10-bluetooth.md).
+- **Display and weather** — Choose a 12- or 24-hour clock, accent color, weather
+  scenes and automatic night mode. The light sensor adjusts the backlight.
+  Forecasts come from Open-Meteo.
+- **Phone controls** — On the same trusted Wi-Fi network, open the address shown in
+  **Settings → System** and enter the six-digit code. You can edit alarms, set the
+  alarm fade-in, upload sounds and choose a weather location. Keep the unencrypted
+  web interface on your local network.
 
-## How it fits together
+Local alarms can ring offline once the clock has the correct time. After a cold boot,
+let it synchronize the time and check the time zone. Test an alarm before relying on it.
 
-```
- lk (stock, unlocked)                      -> always boots slot B now
-   └─ boot_b: our 4.4 kernel (+ built-in initramfs)
-        └─ initramfs /init: USB gadget (serial + network), then switch_root
-             └─ system_b: Alpine Linux 3.24 (busybox init)
-                  ├─ Wi-Fi (MT7668 module + vendor firmware), SSH (dropbear)
-                  ├─ audio-init: TAS5805M amp + TLV320ADC3101 mics over I2C
-                  ├─ clockface: LVGL clock on /dev/fb0
-                  ├─ ha-poll: weather from Home Assistant for the clock face
-                  ├─ ha-media: now playing from Home Assistant, and its controls
-                  ├─ clock-alarm: alarms (Home Assistant helpers, or set on the clock)
-                  ├─ autobright: backlight from the light sensor
-                  ├─ clockkeys: buttons (volume), the mic switch, taps
-                  ├─ squeezelite: Music Assistant player, volume -> amp
-                  └─ BlueZ + btrelay + bluez-alsa: Bluetooth speaker
- slot A: untouched stock Android Things    -> `fastboot set_active a` to go back
-```
+## Installation
 
-## Repository layout
+The standalone build is an **application overlay** for Alpine Linux. The base Linux
+image still starts the original Home Assistant services. Installing the overlay
+replaces those services with the standalone clock.
 
-| Path | What |
-|---|---|
-| [docs/](docs/) | The write-up, in the order things were done |
-| [kernel/patches/](kernel/patches/) | Our changes to Google's kernel source |
-| [kernel/smartclock.config](kernel/smartclock.config) | Config options changed from stock |
-| [initramfs/](initramfs/) | The initramfs `/init` (and a tiny reboot probe used for debugging) |
-| [userspace/](userspace/) | Programs for the clock: the LVGL clock face, automatic brightness, buttons and taps (`clockkeys`), the Bluetooth relay (`btrelay`), a framebuffer test |
-| [homeassistant/](homeassistant/) | Home Assistant package (the alarm helpers and next-alarm sensor), a dashboard card and dashboard |
-| [rootfs-overlay/](rootfs-overlay/) | Files layered onto Alpine: boot script, inittab, configs, alarm sounds, and the scripts for alarms, volume and Home Assistant |
-| [tools/](tools/) | Build and helper scripts (boot image repack, initramfs, rootfs, squeezelite, diagnostics) |
-| [at_auth_unlock.py](at_auth_unlock.py) | AOSP's Android Things AVB unlock tool, fixed for Python 3 |
+| Starting point | What to do |
+| --- | --- |
+| Already running Alpine on this clock | Check that `/data` is mounted and persistent, then [build and install the standalone overlay](standalone/README.md#build-and-update). |
+| Still running stock Android Things | Read the [hardware notes](docs/hardware.md) and [back up the full device](docs/02-backup.md) before following the [Alpine setup](#alpine-setup) below. |
+| Already running SmartClockOS | See [daily use](standalone/README.md#daily-use), [application updates](standalone/README.md#build-and-update) or [automatic Spotify updates](standalone/SOLOIST.md#automatic-updates). |
 
-Not in the repo (you need your own): your device backup, the AVB unlock credentials, the
-vendor firmware blobs (extracted from your own `vendor_a` partition by
-`tools/mkrootfs.sh`).
+### Alpine setup
 
-## Warnings
+> [!WARNING]
+> Unlocking erases user data. Installing Linux replaces the OS on slot B. Make a
+> [full eMMC backup](docs/02-backup.md) first. This project is unofficial and covers
+> the first hardware revision only.
 
-- This erases the device's user data and replaces its OS on slot B. **Make the full backup
-  first** ([02](docs/02-backup.md)); it's the only way back if something goes wrong badly.
-- The unlock uses a leaked Google/Lenovo key; this only works because it leaked.
-- Nothing here is supported by Lenovo or Google. It worked on one unit; yours may differ
-  (in particular, the second hardware revision is not covered).
+The original Linux port was developed on one unit using a Mac and a USB-A-to-USB-A
+cable, without opening the case or soldering. The unlock relies on a leaked AVB key.
+You need your own backup, unlock credentials and vendor firmware. The root filesystem
+build extracts the firmware from your backed-up `vendor_a` partition.
+
+1. Read the [bootloader and AVB notes](docs/01-unlocking.md) and [kernel build guide](docs/03-kernel.md).
+2. Follow the [custom boot instructions](docs/04-booting-a-custom-kernel.md) and [USB console and Alpine setup](docs/05-usb-and-alpine.md).
+3. Check [Wi-Fi](docs/06-wifi.md), [audio and buttons](docs/07-audio.md) and the [display and touchscreen](docs/08-display.md).
+4. Install the [standalone alarm clock](standalone/README.md#build-and-update). The archive
+   `build/standalone.tar.gz` contains the application files. Spotify players and
+   personal credentials are installed separately.
+
+## Project files
+
+| Component | Source |
+| --- | --- |
+| Standalone application | [Build script](standalone/build.sh), [services](standalone/overlay/etc/inittab), [alarm scheduler and local API](standalone/overlay/usr/local/bin/clockd.py) |
+| Clock and phone interfaces | [LVGL touchscreen](userspace/clockface/standalone/), [phone web app](standalone/overlay/usr/local/share/smartclock/web_ui.html) |
+| Spotify | [Library configuration](standalone/config.example.yml), [Soloist playback](standalone/overlay/usr/local/lib/smartclock/soloist.py), [automatic updater](standalone/overlay/usr/local/lib/smartclock/soloist_update.py) |
+| Linux and hardware | [Kernel patches](kernel/patches/), [kernel configuration](kernel/smartclock.config), [initramfs](initramfs/), [base filesystem](rootfs-overlay/), [device programs](userspace/), [build tools](tools/) |
+| Original Home Assistant version | [Integration guide](docs/09-home-assistant.md), [dashboard and helpers](homeassistant/) |
 
 ## Credits
+
+This fork builds on [kortregt's Lenovo Smart Clock Linux port](https://github.com/kortregt/lenovo-smart-clock-linux).
+The standalone music features use [go-librespot](https://github.com/devgianlu/go-librespot)
+and [Spotify Soloist](https://developer.spotify.com/personal/documentation/soloist).
 
 - deadman96385 on XDA for the unlock guide, kernel source mirror and firmware:
   [Lenovo Smart Clock (Bootloader/AVB unlock, Firmware, Region Changer, Kernel Source)](https://xdaforums.com/t/lenovo-smart-clock-bootloader-avb-unlock-firmware-region-changer-kernel-source.4130295/)

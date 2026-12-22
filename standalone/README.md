@@ -1,6 +1,6 @@
 # Standalone SmartClockOS
 
-Use this **optional application overlay** on an existing Alpine Lenovo Smart Clock CD-24501F. It replaces the Home Assistant polling, alarm and media services and squeezelite on that installation. The regular rootfs build continues to use the Home Assistant version. Bluetooth, button mappings and automatic brightness are shared.
+This fork’s **standalone alarm clock** installs as an application overlay on a Lenovo Smart Clock CD-24501F running Alpine Linux. It replaces the Home Assistant polling, alarm and media services and squeezelite on that installation. The regular rootfs build continues to use the Home Assistant version. Bluetooth, button mappings and automatic brightness are shared.
 
 ## Daily use
 
@@ -8,13 +8,14 @@ Use this **optional application overlay** on an existing Alpine Lenovo Smart Clo
 - Settings → Style controls weather scenes, clock motion, automatic night mode, static or animated weather icons, analog numerals, time format, temperature and accent. Scenes follow the weather on supported faces. Flip, Orbit, Words, Nixie and Night have dedicated backgrounds. Motion pauses under panels and in automatic or manual night mode. The quick night override clears at the next known sunrise.
 - On the same trusted Wi-Fi, open the address in Settings → System in your phone browser and enter the six-digit code. Each pairing rotates the code. The browser remembers the clock for up to a year. To revoke all sessions, remove the phone key at `/data/phone.key` and restart clockd while idle. The local HTTP service is unencrypted. Keep it on a trusted LAN and do not expose port 80 to the Internet.
 - From Sounds, upload a WAV, MP3, Ogg, Opus, M4A, AAC or FLAC file under 50 MB. Audio must be decodable by FFmpeg. Choose a different name for a replacement. The built-in chime remains available when a file is missing or fails to play.
-- In Spotify, choose **Smart Clock** under Connect devices. The local go-librespot service stores the session on the clock. Music lets you browse playlists and Liked Songs, search songs and playlists, play, like, add to an editable playlist, or assign a source to an alarm. The clock shows the first 40 playlists and 60 tracks per list. Use search for other songs. Playlist shuffle uses the player's shuffle mode and can repeat songs. If playback cannot start or stalls, the alarm uses a local sound. If the player fails to honor both pause and stop, clockd asks the dedicated go-librespot service to exit so init can restart it.
+- In Spotify Connect, choose **Smart Clock** to pair the go-librespot library. If you installed [Spotify Soloist](SOLOIST.md), also pair **Smart Clock Audio** once for direct playback. Use the same account for both.
+- Open **Music** to browse playlists and Liked Songs, search, like a song, add it to a playlist or choose it for an alarm. The clock shows the first 40 playlists and 60 tracks per list. Use search for other songs. With Soloist, a shuffled alarm picks a random song from the library list and repeats it. If streaming fails or stalls, the clock plays a local sound.
 - Set up to six alarms. Choose **Wake to** for a sound or Spotify, select the repeat schedule, enable the alarm and save. The phone also supports labels, custom weekdays, fade time and a Spotify fallback sound. The math levels Easy, Medium and Hard require one, two and three answers respectively. A math alarm allows one nine-minute snooze, resetting progress. Without math, snooze is unlimited. During a snooze, tap Alarms to dismiss early or keep snoozing. Editing or deleting a schedule only affects future alarms. Use Stop to cancel a current snooze. Paired phone **Stop** skips math, including during snooze. An unanswered ring ends after 30 minutes.
 - Weather comes from Open-Meteo. The first lookup uses approximate IP location via ipwho.is if no location is set. Pick a city on the phone to override it. The system timezone determines alarm times. This device needs time synchronization after a cold boot. Keep a separate alarm until you have tested the sound, timing and connectivity you rely on.
 
 ## Build and update
 
-Prerequisites include the [original Alpine setup](../README.md), a backed-up unit, a working /data mount for persistent storage, and the same Linux AArch64 cross compiler and LVGL v9.6.0 tree as the stock build. The host also needs a native C compiler for the bundled Nixie artwork generator.
+Prerequisites include the [Alpine setup](../README.md#alpine-setup), a backed-up unit, a working /data mount for persistent storage, and the same Linux AArch64 cross compiler and LVGL v9.6.0 tree as the stock build. The host also needs a native C compiler for the bundled Nixie artwork generator.
 
 ```sh
 python3 -m unittest discover -s standalone -p 'test_*.py'
