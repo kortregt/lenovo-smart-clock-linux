@@ -8,8 +8,17 @@
 #include <stdbool.h>
 static atomic_int stop_requests;
 static atomic_bool reject_answer;
+static atomic_int play_requests;
 static char *http_sync_req(const char *method, const char *path, const char *body)
 {
+	if (!strcmp(path, "/api/spotify/play")) {
+		assert(!strcmp(body, "{\"uri\":\"spotify:track:test\",\"shuffle\":false}"));
+		return strdup(play_requests++ ? "{\"ok\": true}" : "{\"ok\": false}");
+	}
+	if (!strcmp(path, "/api/ui/playlists"))
+		return strdup("spotify:collection:tracks|Liked Songs|Collection\n");
+	if (!strncmp(path, "/api/ui/tracks?", 15))
+		return strdup("spotify:track:test|Test Song|Artist\n");
 	if (body && strstr(body, "\"answer\""))
 		return strdup(reject_answer ? "{\"ok\": false}" : "{\"ok\": true, \"correct\": false}");
 	if (body && strstr(body, "\"stop\""))
@@ -120,6 +129,26 @@ int main(void)
 	tap(64, 30, EDIT);
 	tap(78, 42, ALARMS);
 	tap(80, 42, HOME);
+	tap(340, 180, QUICK);
+	tap(395, 180, MUSIC);
+	for (int i = 0; i < 2; i++) {
+		for (int tries = 0; !lv_obj_is_hidden(status_label) && tries < 200; tries++) {
+			usleep(1000);
+			responses();
+		}
+		assert(lv_obj_is_hidden(status_label));
+		tap(300, 135, i == 0 ? TRACKS : ACTIONS);
+	}
+	for (int i = 0; i < 2; i++) {
+		tap(200, 180, ACTIONS);
+		const char *msg = i ? "Playing on Smart Clock" : "Spotify playback did not start";
+		for (int tries = 0; strcmp(lv_label_get_text(toast_lbl), msg) && tries < 200; tries++) {
+			usleep(1000);
+			responses();
+		}
+		assert(play_requests == i + 1 && !strcmp(lv_label_get_text(toast_lbl), msg));
+	}
+	home();
 	fixture(
 	    ALARM_FILE,
 	    "state=ringing\nlabel=Morning\nmath_idx=1\nmath_total=3\nmath_q=9 × 7 + 14\nsnoozes_left=1\n");

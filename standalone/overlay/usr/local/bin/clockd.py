@@ -2,7 +2,7 @@
 """
 SmartClockOS Daemon (clockd)
 - Live standalone weather, 5-day forecast & sunrise/sunset (Open-Meteo, no API key)
-- Spotify bridge via local go-librespot REST API (127.0.0.1:3678)
+- Spotify library via go-librespot and optional on-device playback via Soloist
 - Alarm engine supporting uploaded custom sounds, shuffled Spotify playlists,
   smooth in-playback volume ramp, Spotify drop fallback, and Easy/Medium/Hard math challenge
 - Mobile-friendly Web UI & JSON/UI API on port 80
@@ -29,6 +29,8 @@ from datetime import datetime, timedelta
 
 sys.path.insert(0, "/usr/local/lib/smartclock")
 import math_challenge
+import soloist
+import soloist_update
 
 DATA_DIR = "/data"
 SOUNDS_DIR = "/data/sounds"
@@ -375,6 +377,12 @@ def http_json(url, method="GET", payload=None, timeout=8):
 
 
 def spotify_api(path, method="GET", payload=None, timeout=8):
+    if (path == "/status" or path.startswith("/player/")) and soloist.ENABLED.exists():
+        return soloist.api(path, payload, timeout)
+    return library_api(path, method, payload, timeout)
+
+
+def library_api(path, method="GET", payload=None, timeout=8):
     try:
         return http_json(LIBRESPOT_URL + path, method=method, payload=payload, timeout=timeout)
     except urllib.error.HTTPError as e:
@@ -573,7 +581,7 @@ def spotify_sync_loop():
                 last_spotify_vol = svol
 
             track = st.get("track") or {}
-            if st.get("stopped") or not track.get("name"):
+            if st.get("stopped") or st.get("buffering") or not track.get("name"):
                 m_state = "idle"
             elif st.get("paused"):
                 m_state = "paused"
@@ -676,8 +684,7 @@ def alarm_matches_weekday(days_str, weekday_iso):
     return names[weekday_iso] in [x.strip() for x in d.split(",")]
 
 
-def write_next_alarm_locked():
-    now = datetime.now()
+def next_alarm_locked(now):
     best = None
     for a in config.get("alarms", []):
         if not a.get("enabled"):
@@ -693,6 +700,11 @@ def write_next_alarm_locked():
                 if best is None or cand < best:
                     best = cand
                 break
+    return best
+
+
+def write_next_alarm_locked():
+    best = next_alarm_locked(datetime.now())
     out = best.strftime("%a %H:%M") + "\n" if best else "\n"
     if not os.path.exists(ALARM_NEXT_FILE) or Path(ALARM_NEXT_FILE).read_text() != out:
         atomic_write(ALARM_NEXT_FILE, out)
@@ -798,19 +810,28 @@ def volume_ramp_worker(start_vol, target_vol, fade_s, stop_event):
 def recover_player(code_when_missing):
     """A wedged player must not block the fallback. Init respawns this specific service."""
     try:
-        result = subprocess.run(["pidof", "go-librespot"], capture_output=True, timeout=1)
-        if result.returncode == 1:
-            return code_when_missing
-        pid = int(result.stdout)
+        if soloist.ENABLED.exists():
+            pid = int(Path("/data/soloist/state/soloist.pid").read_text())
+            executable = "/data/soloist/lib/ld-linux-aarch64.so.1"
+            args = [b"--library-path", b"/data/soloist/lib", b"/data/soloist/bin/soloist"]
+        else:
+            result = subprocess.run(["pidof", "go-librespot"], capture_output=True, timeout=1)
+            if result.returncode == 1:
+                return code_when_missing
+            pid = int(result.stdout)
+            executable = "/usr/local/bin/go-librespot"
+            args = [b"--config_dir", b"/data/spotify"]
         process = Path("/proc") / str(pid)
-        if (os.readlink(process / "exe") != "/usr/local/bin/go-librespot"
-                or (process / "cmdline").read_bytes().split(b"\0")[1:3] != [b"--config_dir", b"/data/spotify"]):
+        if (pid <= 1 or os.readlink(process / "exe") != executable
+                or (process / "cmdline").read_bytes().split(b"\0")[1:1 + len(args)] != args):
             return False
         os.kill(pid, signal.SIGTERM)
         for _ in range(15):
             if not process.exists():
                 return True
             time.sleep(.1)
+    except FileNotFoundError:
+        return code_when_missing
     except (OSError, ValueError, subprocess.TimeoutExpired):
         pass
     return False
@@ -818,6 +839,10 @@ def recover_player(code_when_missing):
 
 def ensure_quiet():
     """Under player_lock, verify playback before releasing ownership or changing volume."""
+    if soloist.ENABLED.exists():
+        code, state = spotify_api("/status", timeout=.7)
+        if code == 204 or (code == 200 and (state.get("stopped") or state.get("paused"))):
+            return True
     for endpoint in ("/player/pause", "/player/stop"):
         spotify_api(endpoint, "POST", timeout=.7)
         code, state = spotify_api("/status", timeout=.7)
@@ -845,17 +870,78 @@ def search_error(code):
                 code, "Spotify search failed. Try again.")
 
 
+def soloist_selection(uri, shuffle):
+    """Soloist resets shuffle on play and does not accept collection URIs."""
+    if uri.startswith("spotify:track:") or (not shuffle and uri != "spotify:collection:tracks"):
+        return uri
+    enc = urllib.parse.quote(uri, safe="")
+    # A cold library returns an empty page while it prepares the URI list.
+    # No need to wait for the much slower artwork and metadata sweep.
+    deadline = time.monotonic() + 3
+    while (remaining := deadline - time.monotonic()) > 0:
+        code, data = spotify_api(f"/context/tracks?uri={enc}", timeout=remaining)
+        if code != 200 or not isinstance(data, dict):
+            break
+        tracks = [t["uri"] for t in data.get("tracks") or [] if isinstance(t, dict)
+                  and re.fullmatch(r"spotify:track:[A-Za-z0-9]{1,64}", t.get("uri") or "")]
+        if tracks:
+            return secrets.choice(tracks) if shuffle else tracks[0]
+        if data.get("ready"):
+            break
+        time.sleep(.25)
+    # A playlist can still play in order if the library service is down.
+    return uri
+
+
+def confirm_playback(uri, skip, deadline):
+    """A play acknowledgement only means the request was dispatched."""
+    expected = skip or (uri if uri.startswith("spotify:track:") else None)
+    previous = None
+    while time.monotonic() < deadline:
+        if alarm_runtime["state"] == "ringing":
+            raise ValueError("An alarm is ringing")
+        code, state = spotify_api("/status", timeout=.8)
+        if code == 204:
+            break
+        if code == 200 and isinstance(state, dict):
+            track = state.get("track") or {}
+            current, position = track.get("uri"), track.get("position")
+            context = spotify_uri(state.get("context_uri"))
+            matches = current == expected if expected else context == uri
+            if (matches and current and not state.get("paused") and not state.get("stopped")
+                    and not state.get("buffering") and isinstance(position, int)):
+                if previous and previous[0] == current and position > previous[1]:
+                    return {"ok": True}
+                previous = current, position
+            else:
+                previous = None
+        time.sleep(.25)
+    # Files refused by Spotify can leave go-librespot skipping through a
+    # station forever. Only stop our own queue, never a Connect transfer.
+    if alarm_runtime["state"] != "ringing" and not soloist.ENABLED.exists():
+        code, state = spotify_api("/status", timeout=.7)
+        if (code == 200 and isinstance(state, dict) and state.get("play_origin") == "go-librespot"
+                and spotify_uri(state.get("context_uri")) in (uri, uri.replace("spotify:track:", "spotify:station:track:"))
+                and not state.get("paused") and not state.get("stopped")):
+            spotify_api("/player/stop", "POST", timeout=.7)
+    return {"ok": False, "error": "Spotify playback did not start"}
+
+
 def spotify_alarm(a, stop):
     uri = spotify_uri(a["spotify_uri"])
+    official = soloist.ENABLED.exists()
+    if official:
+        uri = soloist_selection(uri, a.get("daily_new_song", False))
     with player_lock:
         if stop.is_set():
             return
         song = uri.startswith("spotify:track:")
-        spotify_api("/player/repeat_track", "POST", {"repeat_track": song}, timeout=1)
+        if not official:
+            spotify_api("/player/repeat_track", "POST", {"repeat_track": song}, timeout=1)
         if stop.is_set():
             return
         # go-librespot selects a random first song only if shuffle precedes play.
-        if not song:
+        if not song and not official:
             code, _ = spotify_api("/player/shuffle_context", "POST",
                                   {"shuffle_context": a["daily_new_song"]}, timeout=2)
             if code != 200 or stop.is_set():
@@ -865,6 +951,7 @@ def spotify_alarm(a, stop):
     # A cold connection can buffer before the first audible sample.
     deadline = time.monotonic() + 14
     previous = None
+    repeat_pending = official and song
     while code == 200 and not stop.wait(1):
         status, state = spotify_api("/status", timeout=2)
         if status == 200 and isinstance(state, dict) and not state.get("stopped") and not state.get("paused") and not state.get("buffering"):
@@ -873,6 +960,12 @@ def spotify_alarm(a, stop):
             context = spotify_uri(state.get("context_uri"))
             matching = uri == track.get("uri") if song else context in (None, uri)
             if matching and current[0] and previous != current:
+                if repeat_pending:
+                    with player_lock:
+                        if stop.is_set():
+                            return
+                        result, _ = spotify_api("/player/repeat_track", "POST", {"repeat_track": True}, timeout=1)
+                        repeat_pending = result != 200
                 previous = current
                 deadline = time.monotonic() + 6
         if time.monotonic() >= deadline:
@@ -992,7 +1085,8 @@ def silence_locked(expired=False):
                     return False
                 print("Spotify did not confirm stop before alarm timeout", file=sys.stderr)
             alarm_runtime["started_spotify"] = False
-            if alarm_runtime["active_cfg"].get("spotify_uri", "").startswith("spotify:track:"):
+            if (alarm_runtime["active_cfg"].get("spotify_uri", "").startswith("spotify:track:")
+                    or (soloist.ENABLED.exists() and alarm_runtime["active_cfg"]["source_type"] == "spotify")):
                 spotify_api("/player/repeat_track", "POST", {"repeat_track": False}, timeout=.7)
         event = alarm_runtime.get("stop_event")
         if event is not None:
@@ -1158,7 +1252,7 @@ def scheduler_tick(now):
 
 def limit_logs(directory="/var/log"):
     # Both services have open append descriptors. Truncate the same inode.
-    for name in ("clockd.log", "librespot.log"):
+    for name in ("clockd.log", "librespot.log", "soloist.log"):
         path = Path(directory) / name
         try:
             if path.stat().st_size > 512 * 1024:
@@ -1436,7 +1530,7 @@ class ClockHandler(http.server.BaseHTTPRequestHandler):
             if code != 200 or not isinstance(data, dict):
                 self.send_json({"connected": False, "items": []}, 200)
                 return
-            st_c, st = spotify_api("/status", timeout=3)
+            st_c, st = library_api("/status", timeout=3)
             me = (st.get("username") or "").lower() if (st_c == 200 and isinstance(st, dict)) else ""
             items = [{"uri": "spotify:collection:tracks", "name": "Liked Songs", "track_count": 0, "can_edit": False}]
             for p in data.get("items") or []:
@@ -1530,7 +1624,7 @@ class ClockHandler(http.server.BaseHTTPRequestHandler):
             if code != 200 or not isinstance(data, dict):
                 self.send_text("DISCONNECTED\n")
                 return
-            st_c, st = spotify_api("/status", timeout=3)
+            st_c, st = library_api("/status", timeout=3)
             me = (st.get("username") or "").lower() if (st_c == 200 and isinstance(st, dict)) else ""
             lines = ["CONNECTED"]
             if not editable_only:
@@ -1797,16 +1891,23 @@ class ClockHandler(http.server.BaseHTTPRequestHandler):
             uri = body.get("uri", "")
             skip = body.get("skip_to_uri")
             shuffle = body.get("shuffle")
-            spotify_api("/player/repeat_track", "POST", {"repeat_track": False}, timeout=1)
-            if shuffle is not None and not uri.startswith("spotify:track:"):
-                spotify_api("/player/shuffle_context", method="POST", payload={"shuffle_context": bool(shuffle)}, timeout=2)
+            if soloist.ENABLED.exists():
+                uri = skip or soloist_selection(uri, shuffle)
+                skip = None
+            else:
+                spotify_api("/player/repeat_track", "POST", {"repeat_track": False}, timeout=1)
+                if shuffle is not None and not uri.startswith("spotify:track:"):
+                    spotify_api("/player/shuffle_context", method="POST", payload={"shuffle_context": bool(shuffle)}, timeout=2)
             if alarm_runtime["state"] == "ringing":
                 raise ValueError("An alarm is ringing")
             payload = {"uri": uri}
             if skip:
                 payload["skip_to_uri"] = skip
-            code, res = spotify_api("/player/play", method="POST", payload=payload, timeout=PLAY_TIMEOUT)
-            return {"ok": code == 200, "result": res}
+            deadline = time.monotonic() + PLAY_TIMEOUT + 1
+            code, _ = spotify_api("/player/play", method="POST", payload=payload, timeout=PLAY_TIMEOUT)
+            if code != 200:
+                return {"ok": False, "error": "Spotify player unavailable"}
+            return confirm_playback(uri, skip, deadline)
 
         if path == "/api/spotify/control":
             cmd = body.get("cmd", "")
@@ -1849,6 +1950,37 @@ class ClockHandler(http.server.BaseHTTPRequestHandler):
         self.send_json({"ok": True, "name": name, "sounds": sounds})
 
 
+def update_when_idle(action):
+    # Never wait for a network download or a new process while holding these
+    # locks. Recheck the schedule and the player after staging a release.
+    with player_lock:
+        pid = soloist_update.player_pid()
+        if pid:
+            code, state = soloist.api("/status", None, 1)
+            if code == 200:
+                if not (state.get("stopped") or state.get("paused")):
+                    return False
+            elif action is not soloist_update.restore:
+                return False
+        # Alarm dismissal can already hold alarm_lock while waiting for the
+        # player. Never wait for that lock in the opposite order.
+        if not alarm_lock.acquire(blocking=False):
+            return False
+        try:
+            with config_lock:
+                if alarm_runtime["state"] != "idle" or sleeping or pending:
+                    return False
+                now = datetime.now()
+                due = next_alarm_locked(now - timedelta(minutes=1))
+                if due and due <= now + timedelta(minutes=15):
+                    return False
+                if action:
+                    action(pid)
+                return True
+        finally:
+            alarm_lock.release()
+
+
 def main():
     global phone_token
     os.umask(0o077)
@@ -1860,6 +1992,7 @@ def main():
     threading.Thread(target=weather_loop, daemon=True).start()
     threading.Thread(target=spotify_sync_loop, daemon=True).start()
     threading.Thread(target=alarm_scheduler_loop, daemon=True).start()
+    threading.Thread(target=soloist_update.run, args=(update_when_idle,), daemon=True).start()
     server.serve_forever()
 
 

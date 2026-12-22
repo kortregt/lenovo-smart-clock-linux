@@ -70,6 +70,7 @@ static void play(const char *uri, bool shuffle)
 {
 	char b[320];
 	snprintf(b, sizeof b, "{\"uri\":\"%s\",\"shuffle\":%s}", uri, shuffle ? "true" : "false");
+	show_toast("Starting Spotify…");
 	post("/api/spotify/play", b, START_PLAY);
 }
 static void playlist_action(lv_event_t *e)

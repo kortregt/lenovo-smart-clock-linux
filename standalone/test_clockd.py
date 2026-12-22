@@ -417,12 +417,82 @@ class TestClock(unittest.TestCase):
         d.spotify_api.return_value = (200, {"items": [{"uri":"spotify:user:listener:playlist:abc"}]})
         playlist = self.request("spotify/playlists")["items"][1]
         self.assertEqual(playlist["uri"], "spotify:playlist:abc")
-        self.request("spotify/play", {"uri":playlist["uri"], "shuffle":True})
-        self.assertEqual(d.spotify_api.call_args.args[0], "/player/play")
-        self.assertEqual(d.spotify_api.call_args.kwargs["timeout"], 10)
+        d.spotify_api.reset_mock()
+        d.spotify_api.side_effect = [(200, {})] * 3 + [
+            (200, {"context_uri": "spotify:user:listener:playlist:abc",
+                   "track": {"uri": "spotify:track:x", "position": pos}}) for pos in (0, 300)]
+        with mock.patch.object(d.time, "sleep"):
+            self.assertTrue(self.request("spotify/play", {"uri":playlist["uri"], "shuffle":True})["ok"])
+        self.assertEqual(d.spotify_api.call_args_list[2].args[0], "/player/play")
+        self.assertEqual(d.spotify_api.call_args_list[2].kwargs["timeout"], 10)
         song = self.request("alarms", {"id":1, "source_type":"spotify", "spotify_uri":"spotify:track:test",
                                        "daily_new_song":True})["alarms"][0]
         self.assertFalse(song["daily_new_song"])
+
+    def test_play_now_requires_selected_track_progress(self):
+        uri = "spotify:track:song"
+        def state(track, pos, **values):
+            return 200, dict(track={"uri": track, "position": pos}, **values)
+        d.spotify_api.side_effect = [(200, None)] * 2 + [
+            state(uri, 0, buffering=True), state("spotify:track:old", 400),
+            state(uri, 0), state(uri, 0), state(uri, 300)]
+        with mock.patch.object(d.time, "sleep"):
+            self.assertTrue(self.request("spotify/play", {"uri": uri, "shuffle": False})["ok"])
+        self.assertEqual(d.spotify_api.call_count, 7)
+
+    def test_play_now_stops_only_stuck_local_queue(self):
+        for origin in ("go-librespot", "Spotify"):
+            d.spotify_api.reset_mock()
+            d.spotify_api.return_value = 200, {"context_uri": "spotify:station:track:song",
+                                               "play_origin": origin, "buffering": True}
+            with mock.patch.object(d.time, "monotonic", side_effect=[0, 1, 12]), mock.patch.object(d.time, "sleep"):
+                self.assertFalse(self.request("spotify/play", {"uri": "spotify:track:song"})["ok"])
+            self.assertEqual(d.spotify_api.call_args.args[0], "/player/stop" if origin == "go-librespot" else "/status")
+
+    def test_soloist_player(self):
+        uri = "spotify:track:song"
+        song = {"uri": uri, "decorations": {"identity": {"name": "Song"},
+                "playback": {"duration_ms": 180000},
+                "creators": [{"entity": {"decorations": {"identity": {"name": "Band"}}}}]}}
+        snapshot = {"status":"playing", "item": song, "is_active":True, "position":{"position_ms":800}}
+        with mock.patch.object(d.soloist, "ctl", return_value=json.dumps(snapshot)) as ctl:
+            d.soloist.api("/player/play", {"uri":"spotify:playlist:p", "skip_to_uri":uri}, 10)
+            ctl.assert_called_once_with("play", uri, timeout=10)
+            code, status = d.soloist.api("/status", None, 1)
+            self.assertEqual(code, 200)
+            self.assertEqual(status["track"]["artist_names"], ["Band"])
+            self.assertEqual(status["track"]["position"], 800)
+            self.assertEqual(status["track"]["duration"], 180000)
+            self.assertTrue(d.soloist.status(dict(snapshot, is_active=False))["stopped"])
+            ctl.side_effect = ConnectionError()
+            self.assertEqual(d.soloist.api("/player/play", {"uri":uri}, 10)[0], 204)
+
+    def test_soloist_alarm_waits_for_track_before_repeat(self):
+        uri = "spotify:track:song"
+        stop = mock.Mock()
+        stop.is_set.return_value = False
+        stop.wait.side_effect = [False, False, True]
+        d.spotify_api.side_effect = [
+            (200, {"ready": False, "tracks": []}),
+            (200, {"tracks": [{"uri": uri}]}),
+            (200, None), (200, {"buffering": True}),
+            (200, {"track": {"uri": uri, "position": 250}}), (200, None)]
+        with mock.patch.object(d.soloist, "ENABLED", Path(d.SOUNDS_DIR)), mock.patch.object(d.time, "sleep"):
+            d.spotify_alarm({"spotify_uri": "spotify:collection:tracks", "daily_new_song": True}, stop)
+        calls = d.spotify_api.call_args_list
+        self.assertEqual([c.args[0] for c in calls[2:]], ["/player/play", "/status", "/status", "/player/repeat_track"])
+        self.assertEqual(calls[2].args[2], {"uri": uri})
+        self.assertEqual(calls[-1].args[2], {"repeat_track": True})
+
+    def test_soloist_alarm_selection_can_be_cancelled(self):
+        stop = threading.Event()
+        def loading(*args, **kwargs):
+            stop.set()
+            return 200, {"tracks": [{"uri": "spotify:track:song"}]}
+        d.spotify_api.side_effect = loading
+        with mock.patch.object(d.soloist, "ENABLED", Path(d.SOUNDS_DIR)):
+            d.spotify_alarm({"spotify_uri": "spotify:playlist:abc", "daily_new_song": True}, stop)
+        self.assertEqual(d.spotify_api.call_count, 1)
 
     def test_weather(self):
         d.config["location"] = {"lat": 0, "lon": 0, "city": "Test"}
