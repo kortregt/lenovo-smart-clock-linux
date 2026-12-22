@@ -7,6 +7,7 @@ SmartClockOS Daemon (clockd)
   smooth in-playback volume ramp, Spotify drop fallback, and Easy/Medium/Hard math challenge
 - Mobile-friendly Web UI & JSON/UI API on port 80
 """
+import copy
 import http.server
 from pathlib import Path
 import json
@@ -271,10 +272,25 @@ def write_ui_runtime_files_locked(sp_connected=None, sp_user=None):
     refresh_sounds_runtime()
 
 
-def save_config_locked():
-    encoded = json.dumps(config, indent=2)
+def save_config_locked(candidate=None):
+    global config
+    if candidate is None:
+        candidate = config
+    encoded = json.dumps(candidate, indent=2)
+    # The primary file is the commit point. Never apply a rejected edit to the scheduler.
     atomic_write(CONFIG_FILE, encoded)
-    atomic_write(CONFIG_FILE + ".good", encoded)
+    config = candidate
+    try:
+        atomic_write(CONFIG_FILE + ".good", encoded)
+    except OSError:
+        print("Could not refresh the recovery copy", file=sys.stderr)
+    try:
+        publish_config_locked()
+    except OSError:
+        print("Could not refresh the clock UI", file=sys.stderr)
+
+
+def publish_config_locked():
     settings_out = {
         "face": config.get("face", "standby_bold"),
         "accent": config.get("accent", "#ff453a"),
@@ -438,8 +454,7 @@ def fetch_weather_once():
         with config_lock:
             if config["location"] != loc:
                 return False
-            config["location"] = {"lat": lat, "lon": lon, "city": city}
-            save_config_locked()
+            save_config_locked(dict(config, location={"lat": lat, "lon": lon, "city": city}))
         loc = {"lat": lat, "lon": lon, "city": city}
 
     tunit = "fahrenheit" if unit == "F" else "celsius"
@@ -507,7 +522,10 @@ def fetch_weather_once():
 
 def weather_loop():
     while True:
-        ok = fetch_weather_once()
+        try:
+            ok = fetch_weather_once()
+        except OSError:
+            ok = False
         weather_refresh.wait(600 if ok else 30)
         weather_refresh.clear()
 
@@ -858,11 +876,34 @@ def spotify_alarm(a, stop):
                 deadline = time.monotonic() + 6
         if time.monotonic() >= deadline:
             break
-    # A timed-out play may still start later. Retain ownership until dismissal,
-    # and watch for late playback while the fallback sound is in use.
-    with player_lock:
-        if not stop.is_set():
-            ensure_quiet()
+
+
+def prepare_local_audio(stop):
+    # A local alarm may interrupt an existing session, or a late Spotify start.
+    # Keep ownership if we had to take over a player that refused to pause.
+    # A frozen status must not prevent the fallback from ever sounding.
+    last_sample = None
+    last_progress = time.monotonic()
+    while not stop.is_set():
+        with player_lock:
+            if stop.is_set():
+                return False
+            if ensure_quiet():
+                return True
+            alarm_runtime["started_spotify"] = True
+            code, state = spotify_api("/status", timeout=1)
+            if (code != 200 or not isinstance(state, dict) or state.get("paused")
+                    or state.get("stopped") or state.get("buffering")):
+                return True
+            track = state.get("track") or {}
+            sample = (track.get("uri"), track.get("position"))
+            if sample != last_sample:
+                last_progress = time.monotonic()
+                last_sample = sample
+            if time.monotonic() - last_progress >= 6:
+                return True
+        stop.wait(.5)
+    return False
 
 
 def watch_fallback(stop):
@@ -886,12 +927,10 @@ def ring_worker(a, stop):
             spotify_alarm(a, stop)
         except Exception as exc:
             print("Spotify unavailable:", type(exc).__name__, file=sys.stderr)
-        if not stop.is_set() and alarm_runtime["started_spotify"]:
-            threading.Thread(target=watch_fallback, args=(stop,), daemon=True).start()
-    else:
-        with player_lock:
-            if not stop.is_set():
-                spotify_api("/player/pause", "POST", timeout=1)
+    if not prepare_local_audio(stop):
+        return
+    if alarm_runtime["started_spotify"]:
+        threading.Thread(target=watch_fallback, args=(stop,), daemon=True).start()
     while not stop.is_set():
         if not play_local_sound_once(sound, stop):
             sound = "chime.wav"
@@ -942,22 +981,26 @@ def trigger_alarm(alarm_cfg, is_snooze_rering=False):
         return True
 
 
-def silence_locked():
-    ev = alarm_runtime.get("stop_event")
-    if ev is not None:
-        ev.set()
+def silence_locked(expired=False):
+    # The event is one-way. Set it only after a successful transition so a
+    # rejected snooze leaves the sound, watchdog and volume ramp alive.
     with player_lock:
-        if alarm_runtime.get("started_spotify"):
+        if alarm_runtime["started_spotify"]:
             if not ensure_quiet():
-                return False
+                if not expired:
+                    return False
+                print("Spotify did not confirm stop before alarm timeout", file=sys.stderr)
             alarm_runtime["started_spotify"] = False
-            if alarm_runtime["active_cfg"]["spotify_uri"].startswith("spotify:track:"):
+            if alarm_runtime["active_cfg"].get("spotify_uri", "").startswith("spotify:track:"):
                 spotify_api("/player/repeat_track", "POST", {"repeat_track": False}, timeout=.7)
+        event = alarm_runtime.get("stop_event")
+        if event is not None:
+            event.set()
     return True
 
 
-def finish_alarm_locked():
-    if not silence_locked():
+def finish_alarm_locked(expired=False):
+    if not silence_locked(expired):
         return False
     if alarm_runtime["state"] == "ringing":
         set_volume(alarm_runtime.get("saved_volume", 50), from_player=False)
@@ -1080,7 +1123,7 @@ def scheduler_tick(now):
 
     with alarm_lock:
         if alarm_runtime["state"] == "ringing" and now_ts - alarm_runtime["started_at"] >= RING_MAX_SECONDS:
-            finish_alarm_locked()
+            finish_alarm_locked(expired=True)
         if alarm_runtime["state"] == "snoozed" and any(
                 a["snooze_until"] < alarm_runtime["snooze_until"] for a in sleeping):
             park_snooze()
@@ -1099,16 +1142,15 @@ def scheduler_tick(now):
                     park_snooze()
                 trigger_alarm(dict(due))
                 if due["days"] == "Once":
-                    due["enabled"] = False
-                    save_config_locked()
+                    updated = [dict(a, enabled=False) if a is due else a for a in config["alarms"]]
+                    save_config_locked(dict(config, alarms=updated))
 
     try:
         with open(SUN_FILE) as f:
             rise = int(f.read().split("|")[0])
         with config_lock:
             if config.get("night_mode_manual") and config.get("night_since", 0) < rise <= now_ts:
-                config["night_mode_manual"] = False
-                save_config_locked()
+                save_config_locked(dict(config, night_mode_manual=False))
     except (OSError, ValueError):
         pass
 
@@ -1547,29 +1589,30 @@ class ClockHandler(http.server.BaseHTTPRequestHandler):
                     raise ValueError("Invalid location")
             weather_changed = False
             with config_lock:
+                candidate = copy.deepcopy(config)
                 if "face" in body and body["face"] in VALID_FACES:
-                    config["face"] = body["face"]
+                    candidate["face"] = body["face"]
                 if "accent" in body and isinstance(body["accent"], str) and re.fullmatch(r"#[0-9a-fA-F]{6}", body["accent"]):
-                    config["accent"] = body["accent"].lower()
+                    candidate["accent"] = body["accent"].lower()
                 if "time_format" in body and int(body["time_format"]) in (12, 24):
-                    config["time_format"] = int(body["time_format"])
+                    candidate["time_format"] = int(body["time_format"])
                 if "temp_unit" in body and body["temp_unit"] in ("F", "C"):
-                    if body["temp_unit"] != config.get("temp_unit"):
+                    if body["temp_unit"] != candidate.get("temp_unit"):
                         weather_changed = True
-                    config["temp_unit"] = body["temp_unit"]
+                    candidate["temp_unit"] = body["temp_unit"]
                 if "icon_style" in body and body["icon_style"] in ("ha", "meteocons"):
-                    config["icon_style"] = body["icon_style"]
+                    candidate["icon_style"] = body["icon_style"]
                 if "numerals" in body and body["numerals"] in ("arabic", "california"):
-                    config["numerals"] = body["numerals"]
+                    candidate["numerals"] = body["numerals"]
                 for bk in ("weather_bg", "clock_anim", "night_mode_auto", "night_mode_manual"):
                     if bk in body:
-                        config[bk] = bool(body[bk])
+                        candidate[bk] = bool(body[bk])
                 if body.get("night_mode_manual"):
-                    config["night_since"] = int(time.time())
+                    candidate["night_since"] = int(time.time())
                 if "location" in body and isinstance(body["location"], dict):
-                    config["location"] = body["location"]
+                    candidate["location"] = body["location"]
                     weather_changed = True
-                save_config_locked()
+                save_config_locked(candidate)
             if weather_changed:
                 weather_refresh.set()
             self.send_json({"ok": True})
@@ -1578,28 +1621,30 @@ class ClockHandler(http.server.BaseHTTPRequestHandler):
         if path == "/api/alarms":
             aid = int(body.get("id", 0))
             with config_lock:
-                alarms = config["alarms"]
+                candidate = copy.deepcopy(config)
+                alarms = candidate["alarms"]
                 if aid == 0:
                     if len(alarms) >= 6:
                         raise ValueError("This clock supports six alarms")
-                    aid = config.get("next_id", max((a["id"] for a in alarms), default=0) + 1)
+                    aid = candidate.get("next_id", max((a["id"] for a in alarms), default=0) + 1)
                     body["id"] = aid
                     alarms.append(validate_alarm(body))
-                    config["next_id"] = aid + 1
+                    candidate["next_id"] = aid + 1
                 else:
                     index = next((i for i, a in enumerate(alarms) if a["id"] == aid), None)
                     if index is None:
                         raise ValueError("Alarm was removed")
                     alarms[index] = validate_alarm(body, alarms[index])
-                save_config_locked()
+                save_config_locked(candidate)
             self.send_json({"ok": True, "id": aid, "alarms": config["alarms"]})
             return
 
         if path == "/api/alarms/delete":
             aid = int(body.get("id", 0))
             with config_lock:
-                config["alarms"] = [a for a in config.get("alarms", []) if a["id"] != aid]
-                save_config_locked()
+                candidate = copy.deepcopy(config)
+                candidate["alarms"] = [a for a in candidate.get("alarms", []) if a["id"] != aid]
+                save_config_locked(candidate)
             self.send_json({"ok": True, "alarms": config["alarms"]})
             return
 
@@ -1656,13 +1701,14 @@ class ClockHandler(http.server.BaseHTTPRequestHandler):
             full = os.path.join(SOUNDS_DIR, name)
             if valid_name(name) and not os.path.exists(os.path.join(BUILTINS, name)) and os.path.isfile(full):
                 with config_lock:
-                    os.remove(full)
-                    for alarm in config["alarms"]:
+                    candidate = copy.deepcopy(config)
+                    for alarm in candidate["alarms"]:
                         for field in ("sound_file", "fallback_sound"):
                             if alarm[field] == name:
                                 alarm[field] = "chime.wav"
-                    save_config_locked()
-                    sounds = list_sounds()
+                    save_config_locked(candidate)
+                    os.remove(full)
+                    sounds = refresh_sounds_runtime()
                 self.send_json({"ok": True, "sounds": sounds})
             else:
                 self.send_json({"error": "file not found"}, 404)

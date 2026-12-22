@@ -190,8 +190,9 @@ class TestClock(unittest.TestCase):
         stop.is_set.return_value = False
         status = (200, {"track": {"uri": a["spotify_uri"], "position": 300}})
         d.spotify_api.side_effect = [(200, {}), (200, {}), status, status, (200, {}), (200, {"paused": True})]
-        with mock.patch.object(d.time, "monotonic", side_effect=[0, 1, 2, 8]):
+        with mock.patch.object(d.time, "monotonic", side_effect=[0, 1, 2, 8, 9]):
             d.spotify_alarm(a, stop)
+            self.assertTrue(d.prepare_local_audio(stop))
         self.assertEqual([c.args[0] for c in d.spotify_api.call_args_list],
                          ["/player/repeat_track", "/player/play", "/status", "/status", "/player/pause", "/status"])
         self.assertTrue(d.alarm_runtime["started_spotify"])
@@ -233,6 +234,7 @@ class TestClock(unittest.TestCase):
         d.alarm_runtime["started_spotify"] = True
         d.spotify_api.return_value = (200, {"stopped": False, "paused": False})
         self.assertFalse(d.snooze_alarm()[0])
+        self.assertFalse(d.alarm_runtime["stop_event"].is_set())
         self.assertEqual(d.alarm_runtime["snoozes_left"], 1)
         self.assertFalse(d.stop_alarm(True)["ok"])
         self.assertTrue(d.alarm_runtime["started_spotify"])
@@ -328,6 +330,66 @@ class TestClock(unittest.TestCase):
         with self.assertRaises(ValueError):
             d.save_upload("broken.wav", Stream(audio), len(audio) + 5, suffix)
         self.assertFalse((Path(d.SOUNDS_DIR) / "broken.wav").exists())
+
+    def test_failed_snooze_keeps_fallback_alive_until_timeout(self):
+        self.replace("ring_worker", self.real_worker)
+        self.replace("volume_ramp_worker", mock.Mock())
+        self.replace("watch_fallback", mock.Mock())
+        self.replace("spotify_alarm", mock.Mock())
+        self.replace("ensure_quiet", mock.Mock(side_effect=[True, False, False]))
+        playing = threading.Event()
+        def play(name, stop):
+            playing.set()
+            stop.wait(3)
+            return True
+        self.replace("play_local_sound_once", play)
+        a = dict(d.config["alarms"][0], source_type="spotify", spotify_uri="spotify:track:t")
+        d.trigger_alarm(a)
+        event, worker = d.alarm_runtime["stop_event"], d.alarm_runtime["ringer_thread"]
+        self.addCleanup(event.set)
+        self.assertTrue(playing.wait(1))
+        d.alarm_runtime["started_spotify"] = True
+        self.assertFalse(d.snooze_alarm()[0])
+        self.assertFalse(event.is_set())
+        self.assertTrue(worker.is_alive())
+        due = datetime.fromtimestamp(d.alarm_runtime["started_at"] + d.RING_MAX_SECONDS)
+        d.config["alarms"][1].update(enabled=True, days="Once", hour=due.hour, minute=due.minute)
+        self.replace("ring_worker", mock.Mock())
+        d.scheduler_tick(due)
+        worker.join(timeout=1)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(d.alarm_runtime["alarm_id"], 2)
+        self.assertEqual(d.alarm_runtime["state"], "ringing")
+
+    def test_local_alarm_checks_other_playback(self):
+        stop = threading.Event()
+        d.spotify_api.return_value = (200, {"paused": False, "stopped": False})
+        with mock.patch.object(stop, "wait", side_effect=lambda *_: stop.set()):
+            self.assertFalse(d.prepare_local_audio(stop))
+        self.assertTrue(d.alarm_runtime["started_spotify"])
+        self.assertEqual([c.args[0] for c in d.spotify_api.call_args_list][:4],
+                         ["/player/pause", "/status", "/player/stop", "/status"])
+
+    def test_stuck_player_status_cannot_block_local_tone_forever(self):
+        stop = mock.Mock()
+        stop.is_set.return_value = False
+        d.spotify_api.return_value = (200, {"paused": False, "stopped": False,
+                                            "track": {"uri": "spotify:track:test", "position": 120}})
+        with mock.patch.object(d.time, "monotonic", side_effect=[0, 1, 2, 8]):
+            self.assertTrue(d.prepare_local_audio(stop))
+        self.assertTrue(d.alarm_runtime["started_spotify"])
+        self.assertEqual(stop.wait.call_count, 1)
+
+    def test_rejected_edits_leave_live_config_unchanged(self):
+        d.save_config_locked()
+        before = copy.deepcopy(d.config)
+        with mock.patch.object(d, "atomic_write", side_effect=OSError("disk full")):
+            for path, body in [("alarms", {"id": 1, "enabled": True}),
+                               ("alarms", {"id": 0}), ("alarms/delete", {"id": 1}),
+                               ("settings", {"face": "nixie"})]:
+                self.request(path, body, expected=503)
+                self.assertEqual(d.config, before)
+        self.assertEqual(json.loads(Path(d.CONFIG_FILE).read_text()), before)
 
     def test_weather(self):
         d.config["location"] = {"lat": 0, "lon": 0, "city": "Test"}
