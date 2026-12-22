@@ -9,6 +9,8 @@ Assistant) without any Google services.
 Everything below was worked out on one unit, from a Mac, without opening the case or
 soldering anything. A USB-A-to-USB-A cable is the only extra hardware.
 
+For a bedside clock without a Home Assistant server, see the optional [standalone alarm clock](standalone/README.md) with local sounds, Spotify, weather and customizable faces.
+
 ## Status
 
 | Area | Status | Notes |

@@ -1,0 +1,275 @@
+"""Exercise the real HTTP handlers, scheduler and alarm state without touching hardware."""
+import copy
+import http.client
+import json
+import os
+from pathlib import Path
+import random
+import sys
+import tempfile
+import threading
+import unittest
+from datetime import datetime
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent
+USR = ROOT / "overlay/usr/local"
+sys.path[:0] = [str(USR / "bin"), str(USR / "lib/smartclock")]
+import clockd as d
+
+
+class TestClock(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        for key, val in list(vars(d).items()):
+            if isinstance(val, str) and val.startswith(("/data/", "/run/clock/")):
+                self.replace(key, temp.name + "/" + os.path.basename(val))
+        self.replace("BUILTINS", str(ROOT.parent / "rootfs-overlay/usr/local/share/clock/sounds"))
+        self.replace("get_volume", lambda: 41)
+        self.replace("recover_player", mock.Mock(return_value=False))
+        self.replace("set_volume", mock.Mock())
+        self.replace("get_wlan_ip", lambda: "")
+        self.replace("spotify_api", mock.Mock(return_value=(204, None)))
+        self.real_worker = d.ring_worker
+        self.replace("ring_worker", mock.Mock())
+        self.replace("alarm_runtime", dict(d.alarm_runtime))
+        self.replace("config", copy.deepcopy(d.DEFAULT_CONFIG))
+        self.replace("phone_token", "test-session")
+        self.replace("pair_attempts", [])
+        self.replace("pending", [])
+        self.replace("fired", set())
+        self.replace("sleeping", [])
+        os.mkdir(d.SOUNDS_DIR)
+        self.server = d.ReusableTCPServer(("127.0.0.1", 0), d.ClockHandler)
+        self.addCleanup(self.server.server_close)
+        threading.Thread(target=self.server.serve_forever, args=(.01,), daemon=True).start()
+        self.addCleanup(self.server.shutdown)
+
+    def replace(self, key, val):
+        patch = mock.patch.object(d, key, val)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def request(self, path, body=None, headers=None, expected=200):
+        conn = http.client.HTTPConnection(*self.server.server_address, timeout=4)
+        self.addCleanup(conn.close)
+        conn.request("GET" if body is None else "POST", "/api/" + path,
+                     None if body is None else json.dumps(body),
+                     {"Content-Type": "application/json", **(headers or {})})
+        res = conn.getresponse()
+        data = json.loads(res.read())
+        self.assertEqual(res.status, expected, data)
+        return data
+
+    def test_math(self):
+        rng = random.Random(321)
+        for k, count in d.math_challenge.COUNT.items():
+            for _ in range(1000):
+                items = d.math_challenge.make_challenge(k, rng)
+                self.assertEqual(len(items), count)
+                self.assertEqual(len({v for _, v in items}), count)
+                for q, v in items:
+                    self.assertGreater(v, 0)
+                    self.assertLess(v, 1000)
+                    self.assertEqual(eval(q.replace("×", "*").replace("−", "-")), v)
+
+    def test_snooze_then_solve(self):
+        d.trigger_alarm(dict(d.config["alarms"][0], math="hard"))
+        self.assertFalse(d.stop_alarm()["ok"])
+        self.assertTrue(d.snooze_alarm()[0])
+        self.assertEqual(d.alarm_runtime["snoozes_left"], 0)
+        self.assertFalse(d.stop_alarm()["ok"])
+        when = datetime.fromtimestamp(d.alarm_runtime["snooze_until"])
+        d.scheduler_tick(when)
+        self.assertFalse(d.snooze_alarm()[0])
+        self.assertFalse(d.trigger_alarm(d.config["alarms"][2]))
+        first = d.alarm_runtime["math_problems"][0]
+        for _ in range(3):
+            self.assertFalse(d.submit_math_answer(0)["correct"])
+        self.assertNotEqual(d.alarm_runtime["math_problems"][0], first)
+        for i, (_, value) in enumerate(list(d.alarm_runtime["math_problems"])):
+            self.assertEqual(d.submit_math_answer(value)["done"], i == 2)
+        self.assertEqual(d.alarm_runtime["state"], "idle")
+        d.set_volume.assert_called_with(41, from_player=False)
+
+    def test_phone_stop(self):
+        d.trigger_alarm(dict(d.config["alarms"][0], math="medium"))
+        body = {"action": "stop", "source": "web", "occurrence": d.alarm_runtime["occurrence"]}
+        self.assertFalse(self.request("alarms/action", body)["ok"])
+        class Remote(d.ClockHandler):
+            def setup(self):
+                super().setup()
+                self.client_address = ("192.0.2.1", 0)
+        self.server.RequestHandlerClass = Remote
+        self.request("state", expected=401)
+        self.request("alarms/action", body, expected=401)
+        self.request("pair", {"code": "invalid"}, expected=403)
+        code = d.PAIR_CODE
+        self.assertTrue(self.request("pair", {"code": code})["ok"])
+        cookie = {"Cookie": "clock=test-session"}
+        self.request("alarms/action", body, {**cookie, "Origin": "https://example.com"}, 403)
+        self.assertTrue(self.request("alarms/action", body, cookie)["ok"])
+        self.assertEqual(d.alarm_runtime["state"], "idle")
+
+    def test_timeout_and_unlimited(self):
+        d.trigger_alarm(d.config["alarms"][0])
+        for _ in range(3):
+            self.assertTrue(d.snooze_alarm()[0])
+            d.scheduler_tick(datetime.fromtimestamp(d.alarm_runtime["snooze_until"]))
+        d.scheduler_tick(datetime.fromtimestamp(d.alarm_runtime["started_at"] + 1800))
+        self.assertEqual(d.alarm_runtime["state"], "idle")
+
+    def test_once_and_simultaneous(self):
+        for a in d.config["alarms"][:2]:
+            a.update(enabled=True, days="Once", hour=7, minute=30)
+        now = datetime(2026, 1, 1, 7, 30)
+        for i in (1, 2):
+            d.scheduler_tick(now)
+            self.assertEqual(d.alarm_runtime["alarm_id"], i)
+            self.assertFalse(d.config["alarms"][i-1]["enabled"])
+            d.stop_alarm()
+        d.scheduler_tick(now)
+        self.assertEqual(d.alarm_runtime["state"], "idle")
+
+    def test_bad_input_and_roundtrip(self):
+        for field in ({"hour": 24}, {"volume": "loud"}, {"math": "wrong"}, {"minute": -2},
+                      {"days": "xxx"}, {"source_type": "spotify"}, {"sound_file": "../bad.wav"}):
+            self.request("alarms", {"id": 1, **field}, expected=400)
+        self.request("alarms", {"id": 1, "math": "easy", "volume": 35})
+        self.request("alarms", {"id": 1, "enabled": True})
+        for face in d.VALID_FACES:
+            self.request("settings", {"face": face, "clock_anim": False})
+            self.assertIn("face=" + face + "\n", Path(d.UI_SETTINGS_FILE).read_text())
+        self.assertEqual(len(d.VALID_FACES), 12)
+        self.assertIn("|easy|35|30", Path(d.UI_ALARMS_FILE).read_text())
+        d.load_config()
+        self.assertTrue(d.config["alarms"][0]["enabled"])
+        self.assertFalse(d.config["clock_anim"])
+        self.assertEqual(d.config["alarms"][0]["volume"], 35)
+        for _ in range(3):
+            self.request("alarms", {"id": 0})
+        self.request("alarms", {"id": 0}, expected=400)
+
+    def test_spotify(self):
+        self.assertFalse(self.request("spotify/like", {"track_uri": "spotify:track:x"})["ok"])
+        d.spotify_api.return_value = (200, {"items": [{"uri": "spotify:playlist:x", "can_edit": True}]})
+        self.assertTrue(self.request("spotify/playlists")["items"][1]["can_edit"])
+        stop = threading.Event()
+        def call(path, *args, **kwargs):
+            if path == "/player/play":
+                stop.set()
+            return 200, {}
+        d.spotify_api.reset_mock()
+        d.spotify_api.side_effect = call
+        d.spotify_alarm({"spotify_uri": "spotify:playlist:x", "daily_new_song": True}, stop)
+        self.assertEqual([c.args[0] for c in d.spotify_api.call_args_list],
+                         ["/player/repeat_track", "/player/shuffle_context", "/player/play"])
+
+    def test_offline_and_broken_audio_fallback(self):
+        self.replace("volume_ramp_worker", mock.Mock())
+        stop = threading.Event()
+        sounds = []
+        def play(name, event):
+            sounds.append(name)
+            if name == "chime.wav":
+                event.set()
+                return True
+            return False
+        self.replace("play_local_sound_once", play)
+        a = dict(d.config["alarms"][0], source_type="spotify", spotify_uri="spotify:playlist:test",
+                 fallback_sound="missing.mp3")
+        self.real_worker(a, stop)
+        self.assertEqual(sounds, ["missing.mp3", "chime.wav"])
+
+    def test_mid_song_stall(self):
+        a = dict(d.config["alarms"][0], source_type="spotify", spotify_uri="spotify:track:test")
+        stop = mock.Mock()
+        stop.wait.return_value = False
+        stop.is_set.return_value = False
+        status = (200, {"track": {"uri": a["spotify_uri"], "position": 300}})
+        d.spotify_api.side_effect = [(200, {}), (200, {}), status, status, (200, {}), (200, {"paused": True})]
+        with mock.patch.object(d.time, "monotonic", side_effect=[0, 1, 2, 8]):
+            d.spotify_alarm(a, stop)
+        self.assertEqual([c.args[0] for c in d.spotify_api.call_args_list],
+                         ["/player/repeat_track", "/player/play", "/status", "/status", "/player/pause", "/status"])
+        self.assertTrue(d.alarm_runtime["started_spotify"])
+
+    def test_snooze_does_not_block_a_second_alarm(self):
+        d.trigger_alarm(dict(d.config["alarms"][0], math="hard"))
+        self.assertTrue(d.snooze_alarm()[0])
+        first_deadline = d.alarm_runtime["snooze_until"]
+        second = datetime.fromtimestamp(first_deadline - 240)
+        d.config["alarms"][1].update(enabled=True, days="Once", hour=second.hour, minute=second.minute)
+        d.scheduler_tick(second)
+        self.assertEqual(d.alarm_runtime["alarm_id"], 2)
+        self.assertTrue(d.stop_alarm()["ok"])
+        self.assertEqual(d.alarm_runtime["state"], "snoozed")
+        d.scheduler_tick(datetime.fromtimestamp(first_deadline))
+        self.assertEqual(d.alarm_runtime["state"], "ringing")
+        self.assertEqual(d.alarm_runtime["alarm_id"], 1)
+        self.assertEqual(d.alarm_runtime["snoozes_left"], 0)
+        self.assertFalse(d.stop_alarm()["ok"])
+
+    def test_changed_queue_and_stale_stop(self):
+        for a in d.config["alarms"]:
+            a.update(enabled=True, days="Every day", hour=7, minute=30)
+        now = datetime(2026, 1, 1, 7, 30)
+        d.scheduler_tick(now)
+        stale = {"action": "stop", "occurrence": d.alarm_runtime["occurrence"]}
+        self.request("alarms/action", stale)
+        self.request("alarms/delete", {"id": 2})
+        self.request("alarms", {"id": 3, "enabled": False})
+        d.scheduler_tick(now)
+        self.assertEqual(d.alarm_runtime["state"], "idle")
+        d.trigger_alarm(d.config["alarms"][0])
+        self.request("alarms/action", stale, expected=400)
+        self.assertEqual(d.alarm_runtime["state"], "ringing")
+
+    def test_failed_pause_retains_ownership(self):
+        d.trigger_alarm(dict(d.config["alarms"][0], source_type="spotify",
+                             spotify_uri="spotify:playlist:x", math="easy"))
+        d.alarm_runtime["started_spotify"] = True
+        d.spotify_api.return_value = (200, {"stopped": False, "paused": False})
+        self.assertFalse(d.snooze_alarm()[0])
+        self.assertEqual(d.alarm_runtime["snoozes_left"], 1)
+        self.assertFalse(d.stop_alarm(True)["ok"])
+        self.assertTrue(d.alarm_runtime["started_spotify"])
+        self.assertEqual(d.alarm_runtime["state"], "ringing")
+        d.spotify_api.return_value = (200, {"paused": True})
+        self.assertTrue(d.stop_alarm(True)["ok"])
+        self.assertFalse(d.alarm_runtime["started_spotify"])
+
+    def test_play_command_loses_priority_to_alarm(self):
+        def start_alarm(path, *args, **kwargs):
+            if path == "/player/shuffle_context":
+                d.trigger_alarm(d.config["alarms"][0])
+            return 200, {}
+        d.spotify_api.side_effect = start_alarm
+        self.request("spotify/play", {"uri":"spotify:playlist:x", "shuffle":True}, expected=400)
+        self.assertNotIn("/player/play", [call.args[0] for call in d.spotify_api.call_args_list])
+
+    def test_track_names_wait_for_visible_rows(self):
+        tracks = [{"uri": "spotify:track:" + str(i), "track": {"name": str(i)}} for i in range(16)]
+        partial = copy.deepcopy(tracks)
+        partial[15]["track"] = None
+        d.spotify_api.side_effect = [(200, {"ready": True, "tracks": t}) for t in [partial, tracks]]
+        with mock.patch.object(d.time, "sleep"):
+            names = d.fetch_context_tracks("spotify:playlist:example")
+        self.assertEqual(names[-1]["name"], "15")
+        self.assertEqual(d.spotify_api.call_count, 2)
+
+    def test_weather(self):
+        d.config["location"] = {"lat": 0, "lon": 0, "city": "Test"}
+        daily = {k: [value]*5 for k, value in {"time": "2026-01-01", "weather_code": 71,
+                 "temperature_2m_max": 20, "temperature_2m_min": 3, "sunrise": "2026-01-01T07:00",
+                 "sunset": "2026-01-01T17:00"}.items()}
+        self.replace("http_json", lambda *_a, **_k: (200, {"current": {"weather_code": 71, "temperature_2m": 19}, "daily": daily}))
+        self.assertTrue(d.fetch_weather_once())
+        self.assertEqual(len(Path(d.FORECAST_FILE).read_text().splitlines()), 5)
+        self.assertIn("snowy", Path(d.WEATHER_FILE).read_text())
+        self.assertIn("07:00|17:00", Path(d.SUN_FILE).read_text())
+
+
+if __name__ == "__main__":
+    unittest.main()

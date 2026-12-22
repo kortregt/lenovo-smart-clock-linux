@@ -1,0 +1,26 @@
+# SmartClockOS: busybox init (no OpenRC). Boot work lives in /etc/clock/rcS.
+::sysinit:/etc/clock/rcS
+# Root shell on the USB CDC-ACM serial port (/dev/cu.usbmodem* on the Mac).
+ttyGS0::respawn:/sbin/getty -n -l /usr/local/bin/autologin 0 ttyGS0 vt100
+::respawn:/usr/sbin/dropbear -F -R -s -p 22
+# The clock face on the screen (/dev/fb0).
+::respawn:/usr/local/bin/clockface
+# Backlight from the ambient light sensor.
+::respawn:/usr/local/bin/autobright
+# Buttons and mic switch (actions in /etc/clock/keys.conf).
+::respawn:/usr/local/bin/clockkeys
+# Native Spotify Connect + local REST API (go-librespot)
+::respawn:/bin/sh -c "while ! mountpoint -q /data || [ ! -d /data/spotify ]; do sleep 1; done; exec /usr/local/bin/go-librespot --config_dir /data/spotify >> /var/log/librespot.log 2>&1"
+# Standalone weather, alarms, math challenge, Spotify bridge & Web UI
+::respawn:/bin/sh -c "while ! mountpoint -q /data || [ ! -d /data/sounds ]; do sleep 1; done; exec /usr/bin/python3 /usr/local/bin/clockd.py >> /var/log/clockd.log 2>&1"
+# Bluetooth speaker: MediaTek's /dev/stpbt relayed to BlueZ (btrelay), bluez-alsa A2DP sink
+::respawn:/usr/bin/dbus-daemon --system --nofork --nopidfile
+::respawn:/bin/sh -c "sleep 2; exec /usr/lib/bluetooth/bluetoothd -n"
+::respawn:/bin/sh -c "while [ ! -e /dev/stpbt ]; do sleep 2; done; sleep 1; exec /usr/local/sbin/btrelay"
+::respawn:/bin/sh -c "sleep 5; exec /usr/bin/bluealsa -p a2dp-sink -S"
+::respawn:/bin/sh -c "until pidof bluealsa >/dev/null; do sleep 1; done; exec /usr/bin/bluealsa-aplay -D default --single-audio --pcm-buffer-time=1000000"
+::respawn:/bin/sh -c "sleep 6; exec /usr/bin/bt-agent -c NoInputNoOutput"
+::respawn:/bin/sh -c "sleep 8; exec /usr/local/bin/clock-bt-trust"
+::respawn:/sbin/watchdog -F -t 5 -T 30 /dev/watchdog
+::shutdown:/etc/clock/rc.shutdown
+::ctrlaltdel:/sbin/reboot

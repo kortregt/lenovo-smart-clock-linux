@@ -38,3 +38,36 @@ clean:
 	rm -rf $(OUT)
 
 .PHONY: clean
+
+# Use the same LVGL build as the Home Assistant face. Keep both executables.
+standalone: $(OUT)/smartclock $(OUT)/nixie/.ready
+
+$(OUT)/smartclock: $(OUT)/standalone.o $(OUT)/liblvgl.a
+	$(CXX) -o $@ $^ $(LDFLAGS) -lpthread
+
+$(OUT)/standalone.o: standalone/main.c $(wildcard standalone/*.h) lv_conf.h $(wildcard meteocons/*.json ha-icons/*.png)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+$(OUT)/nixie/.ready: standalone/bake_nixie.c standalone/paint.h
+	@mkdir -p $(dir $@)
+	$(HOSTCC) -O3 -Wall -o $(OUT)/bake_nixie $< -lm
+	$(OUT)/bake_nixie $(dir $@)
+	@touch $@
+
+HOSTCC ?= cc
+.PHONY: standalone
+
+# Exercise real LVGL pointer events without using the framebuffer or a network.
+test-standalone: $(OUT)/touch-test
+	$(AARCH64_RUNNER) $<
+
+$(OUT)/touch-test: $(OUT)/touch-test.o $(OUT)/liblvgl.a
+	$(CXX) -o $@ $^ $(LDFLAGS) -lpthread
+
+$(OUT)/touch-test.o: standalone/test_touch.c standalone/main.c $(wildcard standalone/*.h) lv_conf.h
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -DART_DIR='"$(abspath ../../standalone/overlay/usr/local/share/clock)/"' -c -o $@ $<
+
+AARCH64_RUNNER ?= qemu-aarch64-static
+.PHONY: test-standalone
