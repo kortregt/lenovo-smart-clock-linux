@@ -1220,6 +1220,28 @@ def validate_alarm(fields, old=None):
     return a
 
 
+MAX_AUDIO_SIZE = 50 * 1024 * 1024
+
+
+class UploadBody:
+    """Track unread bytes so refused uploads still get a usable HTTP response."""
+
+    def __init__(self, stream, length):
+        self.stream = stream
+        self.remaining = length
+
+    def read(self, count, *, line=False):
+        read = self.stream.readline if line else self.stream.read
+        block = read(min(count, self.remaining))
+        self.remaining -= len(block)
+        return block
+
+    def discard(self):
+        # Closing a TCP connection with unread data can hide the error behind a reset.
+        while self.remaining and self.read(65536):
+            pass
+
+
 def save_upload(name, stream, size, suffix):
     if not valid_name(name) or size <= len(suffix):
         raise ValueError("Use a short audio filename, e.g. Morning.mp3")
@@ -1249,6 +1271,8 @@ def save_upload(name, stream, size, suffix):
                 raise ValueError("Invalid upload boundary")
             if end.endswith(suffix):
                 f.write(end[:-len(suffix)])
+            if f.tell() >= MAX_AUDIO_SIZE:
+                raise ValueError("Choose an audio file smaller than 50 MB")
             f.flush()
             os.fsync(f.fileno())
             f.close()
@@ -1570,13 +1594,21 @@ class ClockHandler(http.server.BaseHTTPRequestHandler):
         global preview_event
         path = urllib.parse.urlparse(self.path).path
         if path == "/api/sounds/upload":
+            length = int(self.headers.get("Content-Length", "0"))
+            # Allow for form headers and the boundary in addition to the file itself.
+            if not 0 < length <= MAX_AUDIO_SIZE + 16384:
+                raise ValueError("Choose an audio file smaller than 50 MB")
+            self.connection.settimeout(20)
+            upload = UploadBody(self.rfile, length)
             if not upload_lock.acquire(blocking=False):
+                upload.discard()
                 self.send_json({"error": "Another upload is running"}, 409)
                 return
             try:
-                self.upload()
+                self.upload(upload)
             finally:
                 upload_lock.release()
+                upload.discard()
             return
 
         body = self.read_json()
@@ -1791,18 +1823,14 @@ class ClockHandler(http.server.BaseHTTPRequestHandler):
             code, res = spotify_api(ep, method="POST", timeout=2)
             return {"ok": code == 200, "result": res}
 
-    def upload(self):
-        length = int(self.headers.get("Content-Length", "0"))
+    def upload(self, upload):
         boundary = self.headers.get_boundary()
-        if not boundary or not 0 < length <= 50 * 1024 * 1024:
-            raise ValueError("Choose an audio file smaller than 50 MB")
-        self.connection.settimeout(20)
-        if len(boundary) > 100:
+        if not boundary or len(boundary) > 100:
             raise ValueError("Invalid upload boundary")
         marker = b"--" + boundary.encode("ascii")
         head = bytearray()
-        while len(head) < min(length, 8192):
-            line = self.rfile.readline(min(length, 8192) - len(head))
+        while len(head) < 8192:
+            line = upload.read(8192 - len(head), line=True)
             if not line:
                 break
             head.extend(line)
@@ -1812,7 +1840,7 @@ class ClockHandler(http.server.BaseHTTPRequestHandler):
         if not head.startswith(marker + b"\r\n") or not head.endswith(b"\r\n\r\n") or not match:
             raise ValueError("Invalid file upload")
         name = re.sub(r"[^A-Za-z0-9._ -]", "_", os.path.basename(match[1].decode())).strip()
-        save_upload(name, self.rfile, length - len(head), b"\r\n" + marker + b"--")
+        save_upload(name, upload, upload.remaining, b"\r\n" + marker + b"--")
         with config_lock:
             sounds = refresh_sounds_runtime()
         self.send_json({"ok": True, "name": name, "sounds": sounds})

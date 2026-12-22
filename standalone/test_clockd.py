@@ -311,6 +311,28 @@ class TestClock(unittest.TestCase):
             self.assertEqual(log.stat().st_size, 0)
             self.assertEqual(Path(str(log)+".prev").stat().st_size, 128 * 1024)
 
+    def test_large_rejected_upload_delivers_error(self):
+        path = Path(d.SOUNDS_DIR) / "Morning.wav"
+        path.write_bytes(b"saved sound")
+        prefix = b'--test\r\nContent-Disposition: form-data; name="file"; filename="Morning.wav"\r\n\r\n'
+        suffix = b"\r\n--test--\r\n"
+        block = b"x" * 65536
+        count = 640  # 40 MiB streamed, with a duplicate name
+        conn = http.client.HTTPConnection(*self.server.server_address, timeout=6)
+        self.addCleanup(conn.close)
+        conn.putrequest("POST", "/api/sounds/upload")
+        conn.putheader("Content-Type", "multipart/form-data; boundary=test")
+        conn.putheader("Content-Length", str(len(prefix) + len(block) * count + len(suffix)))
+        conn.endheaders()
+        conn.send(prefix)
+        for _ in range(count):
+            conn.send(block)
+        conn.send(suffix)
+        res = conn.getresponse()
+        self.assertEqual(res.status, 400)
+        self.assertIn("already exists", json.loads(res.read())["error"])
+        self.assertEqual(path.read_bytes(), b"saved sound")
+
     def test_streamed_upload_boundaries(self):
         class Stream(io.BytesIO):
             def read(self, count):
