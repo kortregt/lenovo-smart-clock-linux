@@ -1,6 +1,7 @@
 """Exercise the real HTTP handlers, scheduler and alarm state without touching hardware."""
 import copy
 import http.client
+import io
 import json
 import os
 from pathlib import Path
@@ -258,6 +259,75 @@ class TestClock(unittest.TestCase):
             names = d.fetch_context_tracks("spotify:playlist:example")
         self.assertEqual(names[-1]["name"], "15")
         self.assertEqual(d.spotify_api.call_count, 2)
+
+    def test_spotify_cold_start_and_context_aliases(self):
+        for requested, reported in [
+            ("spotify:collection:tracks", "spotify:user:listener:collection"),
+            ("spotify:playlist:abc", "spotify:user:listener:playlist:abc"),
+        ]:
+            with self.subTest(uri=requested):
+                stop = mock.Mock()
+                stop.wait.side_effect = [False, False, False, True]
+                stop.is_set.side_effect = lambda: stop.wait.call_count >= 4
+                def status(position):
+                    return 200, {"context_uri": reported,
+                                 "track": {"uri": "spotify:track:t", "position": position}}
+                d.spotify_api.reset_mock()
+                d.spotify_api.side_effect = [(200, {})] * 3 + [
+                    (200, {"buffering": True}), status(100), status(1100)]
+                with mock.patch.object(d.time, "monotonic", side_effect=[0, 9, 12, 12, 16, 16]):
+                    d.spotify_alarm({"spotify_uri": requested, "daily_new_song": True}, stop)
+                self.assertEqual(stop.wait.call_count, 4)
+                self.assertEqual(d.spotify_api.call_args_list[0].args[2], {"repeat_track": False})
+                self.assertEqual(d.spotify_api.call_args_list[2].kwargs["timeout"], 10)
+                self.assertEqual(d.spotify_uri(reported), requested)
+
+    def test_phone_search_errors(self):
+        for status in (204, 404, 429, 503):
+            d.spotify_api.return_value = status, {}
+            response = self.request("spotify/search?q=test", expected=503)
+            self.assertEqual(response["error"], d.search_error(status))
+
+    def test_power_loss_recovery(self):
+        d.config["alarms"][0]["enabled"] = True
+        d.save_config_locked()
+        p = Path(d.CONFIG_FILE)
+        p.write_bytes(b"{")
+        d.load_config()
+        self.assertTrue(d.config["alarms"][0]["enabled"])
+        self.assertTrue(list(p.parent.glob(p.name + ".bad-*")))
+        Path(d.PAIR_FILE).write_bytes(b"")
+        key = d.load_pair_key()
+        self.assertEqual(len(key), 43)
+        self.assertEqual(key, d.load_pair_key())
+
+    def test_log_limit(self):
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "clockd.log"
+            log.write_bytes(b"a" * 600000)
+            d.limit_logs(folder)
+            self.assertEqual(log.stat().st_size, 0)
+            self.assertEqual(Path(str(log)+".prev").stat().st_size, 128 * 1024)
+
+    def test_streamed_upload_boundaries(self):
+        class Stream(io.BytesIO):
+            def read(self, count):
+                if not 0 < count <= 65536:
+                    raise AssertionError("Unbounded upload read")
+                return super().read(count)
+        audio = b"sample" * 50000
+        suffix = b"\r\n--marker--"
+        for i, trailer in enumerate((b"", b"\r\n")):
+            data = audio + suffix + trailer
+            with mock.patch.object(d.subprocess, "Popen") as popen:
+                decoder = popen.return_value.__enter__.return_value
+                decoder.returncode = 0
+                decoder.communicate.return_value = (b"pcm", b"")
+                d.save_upload(f"track{i}.wav", Stream(data), len(data), suffix)
+            self.assertEqual((Path(d.SOUNDS_DIR) / f"track{i}.wav").read_bytes(), audio)
+        with self.assertRaises(ValueError):
+            d.save_upload("broken.wav", Stream(audio), len(audio) + 5, suffix)
+        self.assertFalse((Path(d.SOUNDS_DIR) / "broken.wav").exists())
 
     def test_weather(self):
         d.config["location"] = {"lat": 0, "lon": 0, "city": "Test"}

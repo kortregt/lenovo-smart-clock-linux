@@ -117,7 +117,7 @@
   <div class="card">
     <div class="row" style="margin-bottom:12px">
       <h2 style="margin:0">Alarms</h2>
-      <button class="btn sm primary" onclick="openAlarmModal(null)">+ New Alarm</button>
+      <button class="btn sm primary" id="newAlarm" onclick="openAlarmModal(null)">+ New Alarm</button>
     </div>
     <div id="alarmList"></div>
   </div>
@@ -264,7 +264,10 @@
   <div class="modal">
     <h2 id="amTitle" style="margin-top:0">Edit Alarm</h2>
     <input type="hidden" id="amId">
-    <input type="hidden" id="amEnabled">
+    <div class="list-row">
+      <label for="amEnabled">Enabled</label>
+      <label class="switch"><input id="amEnabled" type="checkbox"><span class="slider"></span></label>
+    </div>
     <label class="fld">Time</label>
     <input type="time" id="amTime" value="07:00">
     <label class="fld">Label</label>
@@ -426,7 +429,8 @@ function fmtTimeText(h, m, fmt) {
 
 const volSlider = document.getElementById('volSlider');
 volSlider.addEventListener('pointerdown', () => { volDragging = true; });
-volSlider.addEventListener('pointerup', () => { volDragging = false; setVol(volSlider.value); });
+volSlider.addEventListener('pointerup', () => { volDragging = false; });
+volSlider.addEventListener('pointercancel', () => { volDragging = false; });
 volSlider.addEventListener('input', () => { document.getElementById('volVal').textContent = volSlider.value + '%'; });
 volSlider.addEventListener('change', () => { volDragging = false; setVol(volSlider.value); });
 
@@ -443,7 +447,7 @@ async function refresh(force) {
     }
     document.getElementById('offlineBanner').style.display = 'none';
   } catch (e) {
-    document.getElementById('offlineBanner').style.display = 'block';
+    if (!document.getElementById('pairModal').classList.contains('open')) document.getElementById('offlineBanner').style.display = 'block';
     return;
   }
   const cfg = STATE.config;
@@ -476,8 +480,9 @@ async function refresh(force) {
     document.getElementById('npTitle').textContent = sp.track.name;
     document.getElementById('npArtist').textContent = (sp.track.artist_names || []).join(', ');
     const img = document.getElementById('npCover');
+    img.hidden = !sp.cover_ready;
     const url = '/api/cover?t=' + encodeURIComponent(sp.track.uri || '');
-    if (img.dataset.src !== url) { img.dataset.src = url; img.src = url; }
+    if (sp.cover_ready && img.dataset.src !== url) { img.dataset.src = url; img.src = url; }
   } else {
     np.style.display = 'none';
   }
@@ -487,6 +492,7 @@ async function refresh(force) {
   lastSig = sig;
 
   // Alarms list (safe DOM, zero innerHTML)
+  document.getElementById('newAlarm').hidden = cfg.alarms.length >= 6;
   const alEl = document.getElementById('alarmList');
   alEl.replaceChildren();
   (cfg.alarms || []).forEach(a => {
@@ -661,7 +667,13 @@ async function spSearch() {
   if (!q) return;
   const box = document.getElementById('spSearchResults');
   box.replaceChildren(el('div', { class: 'muted' }, 'Searching...'));
-  const res = await api(`/api/spotify/search?q=${encodeURIComponent(q)}&type=${type}`);
+  let res;
+  try {
+    res = await api(`/api/spotify/search?q=${encodeURIComponent(q)}&type=${type}`);
+  } catch (error) {
+    box.replaceChildren(el('div', {class:'muted'}, error.message));
+    return;
+  }
   box.replaceChildren();
   if (!(res.items || []).length) { box.appendChild(el('div', { class: 'muted' }, 'No results.')); return; }
   res.items.forEach(it => {
@@ -709,8 +721,8 @@ function pickTargetAlarm(uri, name, type) {
   const list = document.getElementById('targetList');
   list.replaceChildren();
   const cfg = STATE.config;
-  const override = { source_type: 'spotify', spotify_uri: uri, spotify_name: name, spotify_type: type, daily_new_song: true };
-  list.appendChild(el('button', { class: 'btn primary', style: 'width:100%;margin-bottom:10px', onclick: () => {
+  const override = { enabled:true, source_type: 'spotify', spotify_uri: uri, spotify_name: name, spotify_type: type, daily_new_song: true };
+  if (cfg.alarms.length < 6) list.appendChild(el('button', { class: 'btn primary', style: 'width:100%;margin-bottom:10px', onclick: () => {
     document.getElementById('targetModal').classList.remove('open');
     openAlarmModal(null, override);
   }}, '+ Create New Alarm'));
@@ -779,7 +791,7 @@ async function openAlarmModal(id, override) {
   }, a || {}, override || {});
   document.getElementById('amTitle').textContent = isNew ? 'New Alarm' : 'Edit Alarm';
   document.getElementById('amId').value = a.id;
-  document.getElementById('amEnabled').value = a.enabled ? '1' : '0';
+  document.getElementById('amEnabled').checked = !!a.enabled;
   document.getElementById('amTime').value = String(a.hour).padStart(2,'0') + ':' + String(a.minute).padStart(2,'0');
   document.getElementById('amLabel').value = a.label || '';
   const presets = ['Every day','Weekdays','Weekends','Once'];
@@ -818,7 +830,7 @@ async function saveAlarmModal() {
   const spUri = document.getElementById('amSpUri').value.trim();
   const body = {
     id: +document.getElementById('amId').value,
-    enabled: document.getElementById('amEnabled').value === '1',
+    enabled: document.getElementById('amEnabled').checked,
     hour: h, minute: m,
     label: document.getElementById('amLabel').value.trim() || 'Alarm',
     days,

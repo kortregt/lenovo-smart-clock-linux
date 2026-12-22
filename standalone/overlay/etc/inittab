@@ -10,7 +10,7 @@ ttyGS0::respawn:/sbin/getty -n -l /usr/local/bin/autologin 0 ttyGS0 vt100
 # Buttons and mic switch (actions in /etc/clock/keys.conf).
 ::respawn:/usr/local/bin/clockkeys
 # Native Spotify Connect + local REST API (go-librespot)
-::respawn:/bin/sh -c "while ! mountpoint -q /data || [ ! -d /data/spotify ]; do sleep 1; done; exec /usr/local/bin/go-librespot --config_dir /data/spotify >> /var/log/librespot.log 2>&1"
+::respawn:/usr/local/bin/clock-spotify
 # Standalone weather, alarms, math challenge, Spotify bridge & Web UI
 ::respawn:/bin/sh -c "while ! mountpoint -q /data || [ ! -d /data/sounds ]; do sleep 1; done; exec /usr/bin/python3 /usr/local/bin/clockd.py >> /var/log/clockd.log 2>&1"
 # Bluetooth speaker: MediaTek's /dev/stpbt relayed to BlueZ (btrelay), bluez-alsa A2DP sink

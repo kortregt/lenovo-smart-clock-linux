@@ -147,15 +147,28 @@ alarm_lock = threading.RLock()
 config = {}
 
 
-def atomic_write(path, content, binary=False):
-    tmp = f"{path}.{threading.get_ident()}.tmp"
-    if binary:
-        with open(tmp, "wb") as f:
-            f.write(content)
-    else:
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.write(content)
+def publish_file(tmp, path, durable):
     os.replace(tmp, path)
+    if durable:
+        fd = os.open(os.path.dirname(path), os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def atomic_write(path, content, binary=False):
+    durable = path in (CONFIG_FILE, CONFIG_FILE + ".good", PAIR_FILE)
+    tmp = f"{path}.{threading.get_ident()}.tmp"
+    try:
+        with open(tmp, "wb") as f:
+            f.write(content if binary else content.encode("utf-8"))
+            if durable:
+                f.flush()
+                os.fsync(f.fileno())
+        publish_file(tmp, path, durable)
+    finally:
+        Path(tmp).unlink(missing_ok=True)
 
 
 def sanitize_pipe(s):
@@ -259,7 +272,9 @@ def write_ui_runtime_files_locked(sp_connected=None, sp_user=None):
 
 
 def save_config_locked():
-    atomic_write(CONFIG_FILE, json.dumps(config, indent=2))
+    encoded = json.dumps(config, indent=2)
+    atomic_write(CONFIG_FILE, encoded)
+    atomic_write(CONFIG_FILE + ".good", encoded)
     settings_out = {
         "face": config.get("face", "standby_bold"),
         "accent": config.get("accent", "#ff453a"),
@@ -280,28 +295,47 @@ def save_config_locked():
     write_next_alarm_locked()
 
 
+def read_config(path):
+    loaded = json.loads(Path(path).read_text())
+    if not isinstance(loaded, dict) or not isinstance(loaded.get("alarms"), list):
+        raise ValueError("No alarm list")
+    result = json.loads(json.dumps(DEFAULT_CONFIG))
+    result.update(loaded)
+    if (result["face"] not in VALID_FACES or result["time_format"] not in (12, 24)
+            or not isinstance(result["location"], dict)
+            or not re.fullmatch(r"#[0-9a-fA-F]{6}", result["accent"])):
+        raise ValueError("Invalid clock settings")
+    result["alarms"] = [validate_alarm(a) for a in loaded["alarms"]]
+    return result
+
+
 def load_config():
     global config
     with config_lock:
-        if os.path.exists(CONFIG_FILE):
+        for path in (CONFIG_FILE, CONFIG_FILE + ".good"):
             try:
-                with open(CONFIG_FILE, "r", encoding="utf-8") as f:
-                    loaded = json.load(f)
-                merged = json.loads(json.dumps(DEFAULT_CONFIG))
-                for k, v in loaded.items():
-                    merged[k] = v
-                for a in merged.get("alarms", []):
-                    a.setdefault("math", "off")
-                    a.setdefault("fade_seconds", 30)
-                    a.setdefault("volume", 65)
-                    a.setdefault("fallback_sound", "chime.wav")
-                config = merged
-            except Exception:
-                print("clockd: failed loading config", file=sys.stderr)
-                raise
+                config = read_config(path)
+                break
+            except FileNotFoundError:
+                continue
+            except (ValueError, KeyError, TypeError, AttributeError):
+                os.replace(path, path + ".bad-" + secrets.token_hex(4))
+                print("Preserved unreadable clock configuration", file=sys.stderr)
         else:
             config = json.loads(json.dumps(DEFAULT_CONFIG))
         save_config_locked()
+
+
+def load_pair_key():
+    try:
+        key = Path(PAIR_FILE).read_bytes().strip()
+        if re.fullmatch(rb"[a-zA-Z0-9_-]{43}", key):
+            return key.decode("ascii")
+    except FileNotFoundError:
+        pass
+    key = secrets.token_urlsafe(32)
+    atomic_write(PAIR_FILE, key)
+    return key
 
 
 # ---------------- HTTP Helpers ----------------
@@ -492,7 +526,7 @@ def spotify_sync_loop():
     while True:
         code, st = spotify_api("/status", timeout=4)
         connected = (code == 200 and isinstance(st, dict))
-        spotify_snapshot = {k: st.get(k) for k in ("username", "stopped", "paused", "track")} if connected else None
+        snapshot = {k: st.get(k) for k in ("username", "stopped", "paused", "track")} if connected else None
         uname = st.get("username", "") if connected else ""
         state_obj = {
             "connected": connected,
@@ -560,10 +594,12 @@ def spotify_sync_loop():
                 f"cover={cover_path}\n"
                 f"uri={track.get('uri', '')}\n"
             )
+            snapshot["cover_ready"] = bool(cover_path)
             atomic_write(MEDIA_FILE, media_txt)
         else:
             atomic_write(MEDIA_FILE, "state=idle\n")
 
+        spotify_snapshot = snapshot
         time.sleep(1.0)
 
 
@@ -740,12 +776,12 @@ def volume_ramp_worker(start_vol, target_vol, fade_s, stop_event):
         stop_event.wait(.5)
 
 
-def recover_player():
+def recover_player(code_when_missing):
     """A wedged player must not block the fallback. Init respawns this specific service."""
     try:
         result = subprocess.run(["pidof", "go-librespot"], capture_output=True, timeout=1)
         if result.returncode == 1:
-            return True
+            return code_when_missing
         pid = int(result.stdout)
         process = Path("/proc") / str(pid)
         if (os.readlink(process / "exe") != "/usr/local/bin/go-librespot"
@@ -769,11 +805,29 @@ def ensure_quiet():
         if code == 204 or (code == 200 and isinstance(state, dict)
                            and (state.get("stopped") or state.get("paused"))):
             return True
-    return recover_player() if code == 503 else False
+    return recover_player(code == 503)
+
+
+def spotify_uri(uri):
+    if uri and uri.startswith("spotify:user:"):
+        parts = uri.split(":")
+        if len(parts) == 4 and parts[3] == "collection":
+            return "spotify:collection:tracks"
+        if len(parts) == 5 and parts[3] == "playlist":
+            return "spotify:playlist:" + parts[4]
+    return uri
+
+
+def search_error(code):
+    return {204: "Choose Smart Clock in your Spotify app first.",
+            404: "Search is disabled in the Spotify player.",
+            429: "Too many searches. Try again shortly.",
+            503: "Spotify is unavailable. Check Wi-Fi and Spotify Connect."}.get(
+                code, "Spotify search failed. Try again.")
 
 
 def spotify_alarm(a, stop):
-    uri = a["spotify_uri"]
+    uri = spotify_uri(a["spotify_uri"])
     with player_lock:
         if stop.is_set():
             return
@@ -788,22 +842,21 @@ def spotify_alarm(a, stop):
             if code != 200 or stop.is_set():
                 return
         alarm_runtime["started_spotify"] = True
-        code, _ = spotify_api("/player/play", "POST", {"uri": uri}, timeout=4)
-    last_progress = time.monotonic()
+        code, _ = spotify_api("/player/play", "POST", {"uri": uri}, timeout=10)
+    # A cold connection can buffer before the first audible sample.
+    deadline = time.monotonic() + 14
     previous = None
     while code == 200 and not stop.wait(1):
         status, state = spotify_api("/status", timeout=2)
-        if status == 200 and isinstance(state, dict) and not state.get("stopped") and not state.get("paused"):
+        if status == 200 and isinstance(state, dict) and not state.get("stopped") and not state.get("paused") and not state.get("buffering"):
             track = state.get("track") or {}
             current = track.get("uri"), track.get("position")
-            context = state.get("context_uri")
+            context = spotify_uri(state.get("context_uri"))
             matching = uri == track.get("uri") if song else context in (None, uri)
-            if uri == "spotify:collection:tracks" and (context or "").endswith(":collection"):
-                matching = True
             if matching and current[0] and previous != current:
                 previous = current
-                last_progress = time.monotonic()
-        if time.monotonic() - last_progress >= 6:
+                deadline = time.monotonic() + 6
+        if time.monotonic() >= deadline:
             break
     # A timed-out play may still start later. Retain ownership until dismissal,
     # and watch for late playback while the fallback sound is in use.
@@ -1060,10 +1113,28 @@ def scheduler_tick(now):
         pass
 
 
+def limit_logs(directory="/var/log"):
+    # Both services have open append descriptors. Truncate the same inode.
+    for name in ("clockd.log", "librespot.log"):
+        path = Path(directory) / name
+        try:
+            if path.stat().st_size > 512 * 1024:
+                with path.open("rb") as source:
+                    source.seek(-128 * 1024, os.SEEK_END)
+                    atomic_write(str(path) + ".prev", source.read(), binary=True)
+                os.truncate(path, 0)
+        except OSError:
+            continue
+
+
 def alarm_scheduler_loop():
     write_alarm_state()
+    check_logs = 0
     while True:
         try:
+            if time.monotonic() >= check_logs:
+                limit_logs()
+                check_logs = time.monotonic() + 60
             now = datetime.now()
             # This board boots in 2009 until NTP sets the wall clock.
             if now.year >= 2025:
@@ -1101,20 +1172,21 @@ def validate_alarm(fields, old=None):
             raise ValueError("Invalid repeat days")
     if not valid_name(a["sound_file"]) or not valid_name(a["fallback_sound"]):
         raise ValueError("Select an alarm sound")
+    a["spotify_uri"] = spotify_uri(a["spotify_uri"])
     if a["source_type"] == "spotify" and not re.fullmatch(r"spotify:((track|playlist):[A-Za-z0-9]{1,64}|collection:tracks)", a["spotify_uri"]):
         raise ValueError("Choose a Spotify song or playlist")
     return a
 
 
-def save_upload(name, data):
-    if not valid_name(name) or not data:
+def save_upload(name, stream, size, suffix):
+    if not valid_name(name) or size <= len(suffix):
         raise ValueError("Use a short audio filename, e.g. Morning.mp3")
     if os.path.exists(os.path.join(BUILTINS, name)):
         raise ValueError("Choose a name different from the built-in sounds")
     if len(list_sounds()) >= 64:
         raise ValueError("Sound library full")
     space = os.statvfs(SOUNDS_DIR)
-    if space.f_bavail * space.f_frsize < len(data) + 32 * 1024 * 1024:
+    if space.f_bavail * space.f_frsize < size + 32 * 1024 * 1024:
         raise ValueError("Insufficient space")
     dest = os.path.join(SOUNDS_DIR, name)
     if os.path.exists(dest):
@@ -1122,7 +1194,21 @@ def save_upload(name, data):
     with tempfile.NamedTemporaryFile(dir=SOUNDS_DIR, delete=False) as f:
         temp = f.name
         try:
-            f.write(data)
+            # Keep the closing delimiter in memory. The audio itself goes straight to disk.
+            remaining = size
+            while remaining > len(suffix) + 2:
+                block = stream.read(min(65536, remaining - len(suffix) - 2))
+                if not block:
+                    raise ValueError("Incomplete audio upload")
+                f.write(block)
+                remaining -= len(block)
+            end = stream.read(remaining)
+            if len(end) != remaining or not end.endswith((suffix, suffix + b"\r\n")):
+                raise ValueError("Invalid upload boundary")
+            if end.endswith(suffix):
+                f.write(end[:-len(suffix)])
+            f.flush()
+            os.fsync(f.fileno())
             f.close()
             cmd = audio_command(temp, os.path.splitext(name)[1].lower())
             with subprocess.Popen(cmd + ["-t", "0.2", "-f", "s16le", "-"], stdout=subprocess.PIPE,
@@ -1134,7 +1220,7 @@ def save_upload(name, data):
                     raise ValueError("Audio decoding timed out")
             if check.returncode or not pcm:
                 raise ValueError("This audio cannot be decoded")
-            os.replace(temp, dest)
+            publish_file(temp, dest, True)
         finally:
             if os.path.exists(temp):
                 os.unlink(temp)
@@ -1206,6 +1292,8 @@ class ClockHandler(http.server.BaseHTTPRequestHandler):
             PAIR_CODE = f"{secrets.randbelow(1000000):06d}"
             write_ui_runtime_files_locked()
         self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", "11")
         self.send_header("Set-Cookie", f"clock={phone_token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000")
         self.end_headers()
         self.wfile.write(b'{"ok":true}')
@@ -1227,10 +1315,14 @@ class ClockHandler(http.server.BaseHTTPRequestHandler):
         if not self.paired():
             return
         if path.startswith("/thumb/") and path[7:] in VALID_FACES:
-            with open("/usr/local/share/clock/thumbs/" + path[7:] + ".png", "rb") as f:
-                thumb = f.read()
+            try:
+                thumb = Path("/usr/local/share/clock/thumbs/" + path[7:] + ".png").read_bytes()
+            except OSError:
+                self.send_error(404)
+                return
             self.send_response(200)
             self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(thumb)))
             self.end_headers()
             self.wfile.write(thumb)
             return
@@ -1310,7 +1402,7 @@ class ClockHandler(http.server.BaseHTTPRequestHandler):
             ep = "/search/playlists" if kind == "playlists" else "/search/tracks"
             code, data = spotify_api(f"{ep}?q={enc}&limit=25", timeout=8)
             if code != 200 or not isinstance(data, dict):
-                self.send_json({"items": [], "error": str(data)}, 200)
+                self.send_json({"ok": False, "error": search_error(code)}, 503)
                 return
             items = []
             for it in data.get("items") or []:
@@ -1398,14 +1490,17 @@ class ClockHandler(http.server.BaseHTTPRequestHandler):
             if q:
                 enc = urllib.parse.quote(q)
                 code, data = spotify_api(f"/search/tracks?q={enc}&limit=18", timeout=8)
-                if code == 204:
-                    self.send_text("DISCONNECTED\n")
+                if code != 200 or not isinstance(data, dict):
+                    self.send_text("ERROR " + search_error(code))
                     return
                 if code == 200 and isinstance(data, dict):
                     for it in data.get("items") or []:
                         art = ", ".join(it.get("artist_names") or [])
                         lines.append(f"{sanitize_pipe(it.get('uri',''))}|{sanitize_pipe(it.get('name',''))}|{sanitize_pipe(art)}")
                 code2, data2 = spotify_api(f"/search/playlists?q={enc}&limit=6", timeout=8)
+                if code2 != 200 and not lines:
+                    self.send_text("ERROR " + search_error(code2))
+                    return
                 if code2 == 200 and isinstance(data2, dict):
                     for it in data2.get("items") or []:
                         lines.append(f"{sanitize_pipe(it.get('uri',''))}|{sanitize_pipe(it.get('name',''))}|{sanitize_pipe(it.get('owner_username','Spotify'))}")
@@ -1656,18 +1751,22 @@ class ClockHandler(http.server.BaseHTTPRequestHandler):
         if not boundary or not 0 < length <= 50 * 1024 * 1024:
             raise ValueError("Choose an audio file smaller than 50 MB")
         self.connection.settimeout(20)
-        raw = self.rfile.read(length)
+        if len(boundary) > 100:
+            raise ValueError("Invalid upload boundary")
         marker = b"--" + boundary.encode("ascii")
-        head, _, data = raw.partition(b"\r\n\r\n")
+        head = bytearray()
+        while len(head) < min(length, 8192):
+            line = self.rfile.readline(min(length, 8192) - len(head))
+            if not line:
+                break
+            head.extend(line)
+            if line == b"\r\n":
+                break
         match = re.search(rb'filename="([^"]+)"', head)
-        # Browsers can omit CRLF after the closing multipart boundary.
-        suffix = b"\r\n" + marker + b"--"
-        if data.endswith(suffix + b"\r\n"):
-            data = data[:-2]
-        if len(raw) != length or not head.startswith(marker) or not match or not data.endswith(suffix):
+        if not head.startswith(marker + b"\r\n") or not head.endswith(b"\r\n\r\n") or not match:
             raise ValueError("Invalid file upload")
         name = re.sub(r"[^A-Za-z0-9._ -]", "_", os.path.basename(match[1].decode())).strip()
-        save_upload(name, data[:-len(suffix)])
+        save_upload(name, self.rfile, length - len(head), b"\r\n" + marker + b"--")
         with config_lock:
             sounds = refresh_sounds_runtime()
         self.send_json({"ok": True, "name": name, "sounds": sounds})
@@ -1678,10 +1777,7 @@ def main():
     os.umask(0o077)
     os.makedirs(RUN_DIR, exist_ok=True)
     os.makedirs(SOUNDS_DIR, exist_ok=True)
-    if not os.path.exists(PAIR_FILE):
-        atomic_write(PAIR_FILE, secrets.token_urlsafe(32))
-    with open(PAIR_FILE) as f:
-        phone_token = f.read().strip()
+    phone_token = load_pair_key()
     load_config()
     server = ReusableTCPServer(("0.0.0.0", 80), ClockHandler)
     threading.Thread(target=weather_loop, daemon=True).start()

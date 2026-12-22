@@ -225,6 +225,10 @@ static void music_results(int kind, char *body)
 {
 	if (view != kind)
 		return;
+	if (body && !strncmp(body, "ERROR ", 6)) {
+		lv_label_set_text(status_label, body + 6);
+		return;
+	}
 	if (!body || !strncmp(body, "DISCONNECTED", 12)) {
 		lv_label_set_text(status_label, "In Spotify, select Smart Clock from your devices.");
 		return;
