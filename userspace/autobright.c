@@ -33,6 +33,7 @@
 #define I2C_DEV		"/dev/i2c-0"
 #define LTR578_ADDR	0x53
 #define LED		"/sys/class/leds/lcd-backlight/brightness"
+#define LUX_FILE	"/run/clock/lux"
 #define CONF		"/etc/clock/autobright.conf"
 
 #define TICK_MS		33	/* fade step */
@@ -42,6 +43,7 @@
 #define DEADBAND	0.06	/* ignore target changes under 6% */
 #define MAX_POINTS	16
 #define BOOST_LEVEL	150
+#define NIGHT_BOOST	36
 #define BOOST_S		10
 
 static int npoints;
@@ -155,12 +157,24 @@ static void led_set(int v)
 	}
 }
 
+static void lux_write(double v)
+{
+	FILE *f = fopen(LUX_FILE ".tmp", "w");
+
+	if (f) {
+		fprintf(f, "%.1f\n", v);
+		fclose(f);
+		rename(LUX_FILE ".tmp", LUX_FILE);
+	}
+}
+
 int main(int argc, char **argv)
 {
 	double avg, raw, target, level;
 	const double k = 1 - exp(-TICK_MS / 1000.0 / FADE_TAU);
 	struct timespec tick = { 0, TICK_MS * 1000000L };
-	int since_read = 0, shown, boost_ticks = 0;
+	int standalone = access("/usr/local/bin/clockd.py", F_OK) == 0;
+	int since_read = 0, lux_tick = 0, shown, boost_ticks = 0;
 
 	if (argc > 1 && !strcmp(argv[1], "-v"))
 		verbose = 1;
@@ -206,6 +220,10 @@ int main(int argc, char **argv)
 				double t;
 
 				avg += (raw - avg) * SMOOTH;
+				if (standalone && ++lux_tick >= 4) {
+					lux_tick = 0;
+					lux_write(avg);
+				}
 				t = curve(avg);
 				if (fabs(t - target) > DEADBAND * target)
 					target = t;
@@ -218,9 +236,10 @@ int main(int argc, char **argv)
 			boost_requested = 0;
 			boost_ticks = BOOST_S * 1000 / TICK_MS;
 		}
-		/* fade in log space; up to a boost three times as fast */
+		/* fade in log space; gentle boost at night so taps don't blind you */
 		if (boost_ticks > 0) {
-			double boost = fmin(255, fmax(BOOST_LEVEL, target * 2));
+			double boost = standalone && avg < 8.0 ? fmin(NIGHT_BOOST, fmax(16.0, target * 2.5))
+						 : fmin(255, fmax(BOOST_LEVEL, target * 2));
 
 			boost_ticks--;
 			level = exp(log(level) + (log(boost) - log(level)) * k * 3);

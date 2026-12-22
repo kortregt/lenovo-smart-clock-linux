@@ -1,0 +1,79 @@
+#!/bin/sh
+# One-shot boot script for the Smart Clock (run by busybox init as ::sysinit).
+# The initramfs already set up /dev, /proc, /sys, configfs and the USB gadget before
+# switch_root; this brings up the rest. Log: /var/log/rcS.log
+exec >/var/log/rcS.log 2>&1
+set -x
+
+mountpoint -q /proc || mount -t proc proc /proc
+mountpoint -q /sys || mount -t sysfs sysfs /sys
+mountpoint -q /dev || mount -t devtmpfs devtmpfs /dev
+mkdir -p /dev/pts /dev/shm
+mountpoint -q /dev/pts || mount -t devpts devpts /dev/pts
+mountpoint -q /dev/shm || mount -t tmpfs tmpfs /dev/shm
+mount -t tmpfs -o mode=1777 tmpfs /tmp
+mount -t tmpfs -o mode=755 tmpfs /run
+mount -o remount,rw /
+mountpoint -q /data || mount /data || echo "Persistent storage unavailable" >&2
+
+# Missing firmware: don't wait. When a file isn't in /lib/firmware the kernel waits (60 s) for
+# userspace to supply it, and the touch driver, which asks for FT6336U_Holitech.bin to see
+# whether the touch controller needs an update (deliberately not shipped: it would reflash
+# the controller), keeps touch off until then. Answer "no" to any request that's waiting,
+# and give later ones 1 s.
+echo 1 > /sys/class/firmware/timeout
+(
+	for i in $(seq 1 100); do
+		for l in /sys/class/firmware/*/loading; do
+			[ -e "$l" ] && echo -1 > "$l"
+		done
+		sleep 0.2
+	done
+) &
+
+# Ubuntu-era noise suppression and kernel log level for the console.
+echo 0 > /proc/sys/debug/exception-trace 2>/dev/null
+hostname -F /etc/hostname
+ifconfig lo 127.0.0.1 up
+
+# Run the codec's headphone DC calibration now, before any audio plays. The MT8167 codec
+# driver calibrates the first time anything reads its "HP DC Offsets" control (any program
+# opening the ALSA mixer reads every control, e.g. bluealsa-aplay), borrowing the DL1
+# playback path and then switching off the whole audio front-end (AFE_DAC_CON0 bit 0),
+# which silently stops the speaker's stream if one is playing. Android read it at startup.
+amixer -c 0 cget name="HP DC Offsets" >/dev/null 2>&1
+
+# Speaker amp (TAS5805M on i2c-2) needs userspace setup; see the script.
+/etc/clock/audio-init.sh
+mkdir -p /run/dbus /var/lib/bluealsa
+# Saved speaker volume (audio-init leaves the amp at 0 dB)
+/usr/local/bin/clock-volume restore >/dev/null
+
+# USB network (gadget created by the initramfs): clock = 192.168.7.2, Mac = 192.168.7.1.
+ifconfig usb0 192.168.7.2 netmask 255.255.255.0 up
+
+# Wi-Fi: MT7668 over SDIO; the driver is a module and wants its firmware in /lib/firmware.
+# Backgrounded so a slow or stuck firmware load can't hold up the serial console.
+# Modules only load into the kernel they were built with, so when a new kernel goes onto
+# boot_b its modules are put in next/ first (and the old ones kept in prev/): whichever
+# kernel boots finds a copy that loads.
+(
+	for d in /lib/modules /lib/modules/next /lib/modules/prev; do
+		[ -e $d/wlan_drv_gen4_mt7668.ko ] && insmod $d/wlan_drv_gen4_mt7668.ko 2>/dev/null && break
+	done
+	# Bluetooth, the same chip's other SDIO function: /dev/stpbt for btrelay (inittab)
+	for d in /lib/modules /lib/modules/next /lib/modules/prev; do
+		[ -e $d/btmtksdio.ko ] && insmod $d/btmtksdio.ko 2>/dev/null && break
+	done
+	for i in $(seq 1 40); do [ -e /sys/class/net/wlan0 ] && break; sleep 0.5; done
+	if [ -e /sys/class/net/wlan0 ] && grep -q '^network=' /etc/wpa_supplicant/wpa_supplicant.conf; then
+		wpa_supplicant -B -i wlan0 -c /etc/wpa_supplicant/wpa_supplicant.conf
+		udhcpc -b -i wlan0 -p /run/udhcpc.wlan0.pid
+	fi
+	# Time: there is no usable RTC, so the clock starts in 2009. Wait (up to 60 s) for DHCP
+	# and DNS, step the clock once, then keep it synced. (busybox ntpd; chrony 4.8 refused to
+	# accept any source here: "No suitable source for synchronisation".)
+	for i in $(seq 1 60); do ip route | grep -q '^default' && [ -s /etc/resolv.conf ] && break; sleep 1; done
+	ntpd -n -q -p pool.ntp.org
+	ntpd -p pool.ntp.org
+) > /var/log/wifi.log 2>&1 &

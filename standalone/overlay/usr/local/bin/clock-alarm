@@ -1,0 +1,27 @@
+#!/bin/sh
+# Control SmartClockOS alarms via clockd local API (compatible with clockkeys & clockface)
+API="http://127.0.0.1/api"
+occurrence=$(sed -n 's/^occurrence=//p' /run/clock/alarm)
+case "${1:-}" in
+  snooze|button)
+    res=$(wget -q -T 18 -O - --header "Content-Type: application/json" \
+      --post-data "{\"action\":\"snooze\",\"occurrence\":\"$occurrence\"}" "$API/alarms/action" 2>/dev/null)
+    if [ "$1" = button ] && grep -q "^state=ringing" /run/clock/alarm; then exit 0; fi
+    echo "$res" | grep -q '"ok": true' && exit 0 || exit 1
+    ;;
+  stop)
+    res=$(wget -q -T 18 -O - --header "Content-Type: application/json" \
+      --post-data "{\"action\":\"stop\",\"occurrence\":\"$occurrence\"}" "$API/alarms/action" 2>/dev/null)
+    echo "$res" | grep -q '"ok": true' && exit 0 || exit 1
+    ;;
+  ring)
+    id="${2:-1}"
+    wget -q -T 18 -O /dev/null --header "Content-Type: application/json" \
+      --post-data "{\"action\":\"ring\",\"id\":$id}" "$API/alarms/action" 2>/dev/null
+    exit 0
+    ;;
+  *)
+    echo "usage: clock-alarm snooze|stop|button|ring [id]" >&2
+    exit 2
+    ;;
+esac

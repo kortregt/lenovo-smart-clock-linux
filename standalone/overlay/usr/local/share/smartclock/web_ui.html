@@ -1,0 +1,894 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>SmartClockOS</title>
+<style>
+  :root {
+    --bg: #070709; --card: #15151a; --card2: #1f1f27; --border: #2b2b36;
+    --text: #f5f5f7; --muted: #8e8e93; --accent: #ff453a; --accent-fg: #ffffff; --green: #1db954;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body {
+    margin: 0; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", Inter, sans-serif;
+    background: var(--bg); color: var(--text);
+    padding: 16px 16px calc(86px + env(safe-area-inset-bottom));
+    max-width: 720px; margin-inline: auto;
+  }
+  header { display: flex; flex-wrap:wrap; justify-content: space-between; align-items: center; margin-bottom: 14px; gap: 10px; }
+  header h1 { font-size: 24px; margin: 0; letter-spacing: -0.5px; }
+  .pill { background: var(--card2); border: 1px solid var(--border); border-radius: 999px; padding: 6px 12px; font-size: 12px; color: var(--muted); white-space: nowrap; max-width:100%; overflow:hidden; text-overflow:ellipsis; }
+  .pill.on { color: #30d158; border-color: #1f4d2c; background: #0f2416; }
+  .offline { display: none; background: #3a1414; border: 1px solid #752222; color: #ffb4ae; border-radius: 14px; padding: 12px 14px; margin-bottom: 12px; font-size: 14px; }
+  .panel { display: none; }
+  .panel.active { display: block; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 20px; padding: 16px; margin-bottom: 14px; }
+  .card h2 { margin: 0 0 12px; font-size: 13px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.7px; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .btn { background: var(--card2); color: var(--text); border: 1px solid var(--border); border-radius: 12px; padding: 11px 15px; min-height: 44px; font-size: 15px; font-weight: 600; cursor: pointer; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+  .btn.green { background: var(--green); border-color: var(--green); color: #000; }
+  .btn.sm { padding: 8px 12px; min-height: 40px; font-size: 13px; border-radius: 10px; }
+  .btn.danger { background: #3a1414; border-color: #6b2222; color: #ff6961; }
+  input, select { background: var(--card2); color: var(--text); border: 1px solid var(--border); border-radius: 12px; padding: 11px 12px; min-height: 44px; font-size: 16px; width: 100%; }
+  input[type=range] { padding: 0; min-height: 36px; border: none; background: transparent; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }
+  .face-card { background: var(--card2); border: 2px solid transparent; border-radius: 16px; padding: 12px 8px; text-align: center; cursor: pointer; }
+  .face-card.active { border-color: var(--accent); background: #23191b; }
+  .face-thumb { height: 54px; border-radius: 10px; background: #0a0a0d; display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 22px; margin-bottom: 6px; overflow: hidden; letter-spacing: -1px; }
+  .face-name { font-size: 12px; color: var(--muted); font-weight: 600; }
+  .swatches { display: flex; gap: 10px; flex-wrap: wrap; }
+  .swatch { width: 40px; height: 40px; border-radius: 50%; cursor: pointer; border: 3px solid transparent; }
+  .swatch.active { border-color: #fff; transform: scale(1.1); }
+  .alarm-item { background: var(--card2); border-radius: 16px; padding: 14px; margin-bottom: 10px; }
+  .alarm-time { font-size: 32px; font-weight: 700; letter-spacing: -1px; }
+  .muted { color: var(--muted); font-size: 13px; }
+  .list-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--border); }
+  .list-row:last-child { border-bottom: none; }
+  .switch { position: relative; width: 52px; height: 30px; flex-shrink: 0; }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .slider { position: absolute; inset: 0; background: #3a3a44; border-radius: 999px; transition: .2s; cursor: pointer; }
+  .slider:before { content: ""; position: absolute; width: 24px; height: 24px; left: 3px; top: 3px; background: #fff; border-radius: 50%; transition: .2s; }
+  input:checked + .slider { background: #30d158; }
+  input:checked + .slider:before { transform: translateX(22px); }
+  .modal-bg { position: fixed; inset: 0; background: rgba(0,0,0,.8); display: none; align-items: center; justify-content: center; padding: 16px; z-index: 50; }
+  .modal-bg.open { display: flex; }
+  .modal { background: var(--card); border: 1px solid var(--border); border-radius: 22px; padding: 20px; width: 100%; max-width: 480px; max-height: 90vh; overflow-y: auto; }
+  label.fld { display: block; font-size: 12px; color: var(--muted); margin: 12px 0 4px; font-weight: 600; }
+  .day-pills { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+  .day-pill { background: var(--card2); color: var(--muted); border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; font-size: 13px; font-weight: 600; cursor: pointer; }
+  .day-pill.on { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+  .np-box { display: flex; gap: 14px; align-items: center; }
+  .np-box img { width: 68px; height: 68px; border-radius: 12px; object-fit: cover; background: #222; }
+  .prog { height: 6px; background: var(--card2); border-radius: 3px; overflow: hidden; margin-top: 8px; display: none; }
+  .prog > div { height: 100%; background: var(--accent); width: 0%; transition: width .15s; }
+  .tabbar {
+    position: fixed; bottom: 0; left: 0; right: 0; background: rgba(16,16,20,.95);
+    backdrop-filter: blur(18px); border-top: 1px solid var(--border);
+    display: flex; justify-content: space-around; padding: 8px 8px calc(8px + env(safe-area-inset-bottom)); z-index: 40;
+  }
+  .tb-btn { background: none; border: none; color: var(--muted); font-size: 12px; font-weight: 600; padding: 6px 12px; min-height: 44px; display: flex; flex-direction: column; align-items: center; gap: 2px; cursor: pointer; }
+  .tb-btn.active { color: var(--accent); }
+  .tb-ico { font-size: 20px; line-height: 1; }
+  .toast { position: fixed; bottom: 84px; left: 50%; transform: translateX(-50%); background: #2c2c34; color: #fff; padding: 10px 18px; border-radius: 999px; font-size: 14px; display: none; z-index: 100; }
+  #ringingBanner .row {flex-wrap:wrap}
+  #ringingBanner .row > div:last-child {flex-shrink:0}
+  .row > div, .list-row > div { min-width:0; overflow-wrap:anywhere; }
+  @media(max-width:520px){
+    .list-row { flex-wrap:wrap; }
+    #spQuery { min-width:0; }
+    .tb-btn {padding-inline:6px;}
+    header h1 {font-size:22px;}
+    .list-row > div:first-child { flex-basis:100% !important; }
+    .list-row > div:last-child { flex-wrap:wrap; }
+    .alarm-item .row { flex-wrap:wrap; }
+    .alarm-time {font-size:25px;}
+  }
+</style>
+</head>
+<body>
+<div class="modal-bg" id="pairModal" style="z-index:100">
+  <form class="modal" id="pairForm">
+    <h2>Pair with Smart Clock</h2>
+    <p>Tap the clock, then open Settings → System to find your code.</p>
+    <label class="fld" for="pairCode">Six-digit code</label>
+    <input id="pairCode" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required autocomplete="off">
+    <p id="pairMessage" role="alert"></p>
+    <button class="btn primary" style="width:100%">Pair this browser</button>
+  </form>
+</div>
+<header>
+  <h1>SmartClockOS</h1>
+  <span id="spBadge" class="pill">Spotify: Waiting</span>
+</header>
+<div id="offlineBanner" class="offline">Unable to reach Smart Clock — check Wi-Fi connection.</div>
+
+  <div id="ringingBanner" class="card" style="display:none;border-color:#ff453a;background:#261010">
+    <div class="row">
+      <div><strong>Alarm</strong><div id="ringLabel" class="muted"></div></div>
+      <div style="display:flex;gap:8px">
+        <button id="snoozeBtn" class="btn sm" onclick="alarmAction('snooze')">Snooze</button>
+        <button class="btn sm primary" onclick="alarmAction('stop')">Stop</button>
+      </div>
+    </div>
+  </div>
+<div id="tab-alarms" class="panel active">
+  <div class="card">
+    <div class="row" style="margin-bottom:12px">
+      <h2 style="margin:0">Alarms</h2>
+      <button class="btn sm primary" id="newAlarm" onclick="openAlarmModal(null)">+ New Alarm</button>
+    </div>
+    <div id="alarmList"></div>
+  </div>
+  <div class="card">
+    <h2>Speaker Volume</h2>
+    <div class="row">
+      <input id="volSlider" type="range" min="0" max="100" value="50">
+      <span id="volVal" style="width:48px;text-align:right;font-weight:700">50%</span>
+    </div>
+  </div>
+</div>
+
+<!-- SPOTIFY -->
+<div id="tab-spotify" class="panel">
+  <div id="spConnectHelp" class="card">
+    <h2>Connect Your Spotify Account</h2>
+    <p class="muted" style="line-height:1.5;margin:0">
+      Open the <strong>Spotify app</strong> on your phone or computer (same Wi-Fi), tap
+      <strong>Connect to a device</strong>, and pick <strong>Smart Clock</strong>.
+      Credentials persist automatically on the clock for playlists, search, and shuffled music alarms.
+    </p>
+  </div>
+  <div id="npCard" class="card" style="display:none">
+    <h2>Now Playing</h2>
+    <div class="np-box">
+      <img id="npCover" alt="">
+      <div style="flex:1;min-width:0">
+        <div id="npTitle" style="font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"></div>
+        <div id="npArtist" class="muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis"></div>
+        <div style="display:flex;gap:8px;margin-top:10px">
+          <button class="btn sm" onclick="spCtrl('prev')">⏮</button>
+          <button class="btn sm green" onclick="spCtrl('play_pause')">⏯</button>
+          <button class="btn sm" onclick="spCtrl('next')">⏭</button>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="card">
+    <h2>Search Spotify</h2>
+    <div class="row" style="margin-bottom:10px">
+      <input id="spQuery" placeholder="Search songs or playlists..." onkeydown="if(event.key==='Enter')spSearch()">
+      <select id="spSearchType" style="width:128px;flex-shrink:0">
+        <option value="tracks">Songs</option>
+        <option value="playlists">Playlists</option>
+      </select>
+      <button class="btn green" onclick="spSearch()">Go</button>
+    </div>
+    <div id="spSearchResults"></div>
+  </div>
+  <div class="card">
+    <div class="row" style="margin-bottom:8px">
+      <h2 style="margin:0">Your Playlists</h2>
+      <button class="btn sm" onclick="loadPlaylists()">Refresh</button>
+    </div>
+    <div id="spPlaylists"><div class="muted">Tap Refresh once Spotify is connected.</div></div>
+  </div>
+  <div id="spTracksCard" class="card" style="display:none">
+    <div class="row" style="margin-bottom:8px">
+      <h2 id="spTracksTitle" style="margin:0">Tracks</h2>
+      <button class="btn sm" onclick="document.getElementById('spTracksCard').style.display='none'">Close</button>
+    </div>
+    <div id="spTracksList"></div>
+  </div>
+</div>
+
+<!-- SOUNDS -->
+<div id="tab-sounds" class="panel">
+  <div class="card">
+    <h2>Upload Custom Alarm Sound</h2>
+    <p class="muted" style="margin-top:0">MP3, WAV, Ogg, FLAC, M4A, AAC or Opus under 50 MB.</p>
+    <input id="soundFile" type="file" accept=".mp3,.wav,.ogg,.flac,.m4a,.aac,.opus,audio/*">
+    <div id="uploadProg" class="prog"><div id="uploadBar"></div></div>
+    <div style="margin-top:10px"><button class="btn primary" onclick="uploadSound()">Upload Sound</button></div>
+  </div>
+  <div class="card">
+    <h2>Installed Alarm Sounds</h2>
+    <div id="soundList"></div>
+  </div>
+</div>
+
+<!-- FACES & SETTINGS -->
+<div id="tab-faces" class="panel">
+  <div class="card">
+    <h2>Clock Faces (12)</h2>
+    <div id="faceGrid" class="grid"></div>
+  </div>
+  <div class="card">
+    <h2>Accent Color</h2>
+    <div id="swatchRow" class="swatches"></div>
+  </div>
+  <div class="card">
+    <h2>Visuals &amp; Display</h2>
+    <div class="list-row">
+      <div><strong>Weather Scene</strong><div class="muted">Snow, rain, stars, sun behind clock</div></div>
+      <label class="switch"><input type="checkbox" id="setWxBg" onchange="saveSetting({weather_bg:this.checked})"><span class="slider"></span></label>
+    </div>
+    <div class="list-row">
+      <div><strong>Clock Motion</strong><div class="muted">Split-flap flips, orbit sweep, transitions</div></div>
+      <label class="switch"><input type="checkbox" id="setAnim" onchange="saveSetting({clock_anim:this.checked})"><span class="slider"></span></label>
+    </div>
+    <div class="list-row">
+      <div><strong>Auto Night Mode</strong><div class="muted">Low-glare red filter in a dark room</div></div>
+      <label class="switch"><input type="checkbox" id="setNight" onchange="saveSetting({night_mode_auto:this.checked})"><span class="slider"></span></label>
+    </div>
+    <div class="list-row">
+      <span>Analog Numerals</span>
+      <select id="setNumerals" style="width:155px" onchange="saveSetting({numerals:this.value})">
+        <option value="arabic">Arabic (1–12)</option>
+        <option value="california">California (Roman)</option>
+      </select>
+    </div>
+    <div class="list-row">
+      <span>Weather Icons</span>
+      <select id="setIconStyle" style="width:155px" onchange="saveSetting({icon_style:this.value})">
+        <option value="ha">Still (Color)</option>
+        <option value="meteocons">Animated</option>
+      </select>
+    </div>
+    <div class="list-row">
+      <span>Time Format</span>
+      <select id="setTimeFmt" style="width:130px" onchange="saveSetting({time_format:+this.value})">
+        <option value="12">12-hour</option>
+        <option value="24">24-hour</option>
+      </select>
+    </div>
+    <div class="list-row">
+      <span>Temperature</span>
+      <select id="setTempUnit" style="width:155px" onchange="saveSetting({temp_unit:this.value})">
+        <option value="F">Fahrenheit (°F)</option>
+        <option value="C">Celsius (°C)</option>
+      </select>
+    </div>
+    <label class="fld">Weather City (current: <span id="curCity">Auto</span>)</label>
+    <div class="row">
+      <input id="cityInput" placeholder="Enter city name...">
+      <button class="btn" onclick="searchCity()">Search</button>
+    </div>
+    <div id="cityResults" style="margin-top:8px"></div>
+  </div>
+</div>
+
+<!-- ALARM MODAL -->
+<div id="alarmModal" class="modal-bg" onclick="if(event.target===this)closeAlarmModal()">
+  <div class="modal">
+    <h2 id="amTitle" style="margin-top:0">Edit Alarm</h2>
+    <input type="hidden" id="amId">
+    <div class="list-row">
+      <label for="amEnabled">Enabled</label>
+      <label class="switch"><input id="amEnabled" type="checkbox"><span class="slider"></span></label>
+    </div>
+    <label class="fld">Time</label>
+    <input type="time" id="amTime" value="07:00">
+    <label class="fld">Label</label>
+    <input id="amLabel" placeholder="Wake Up">
+    <label class="fld">Repeat</label>
+    <select id="amDays" onchange="toggleCustomDays()">
+      <option>Every day</option><option>Weekdays</option><option>Weekends</option><option>Once</option><option value="Custom">Custom days...</option>
+    </select>
+    <div id="amCustomDays" class="day-pills" style="display:none"></div>
+    <label class="fld">Alarm Source</label>
+    <select id="amSource" onchange="toggleSourceFields()">
+      <option value="sound">Uploaded / Local Sound</option>
+      <option value="spotify">Spotify Playlist / Song</option>
+    </select>
+    <div id="amSoundBox">
+      <label class="fld">Sound File</label>
+      <select id="amSoundFile"></select>
+    </div>
+    <div id="amSpotifyBox" style="display:none">
+      <label class="fld">Spotify Playlist</label>
+      <select id="amSpPlaylist" onchange="onPickSpPlaylist()"></select>
+      <div id="amSpSelected" class="muted" style="margin-top:6px"></div>
+      <input type="hidden" id="amSpUri">
+      <input type="hidden" id="amSpName">
+      <div id="shuffleRow" class="list-row" style="margin-top:6px">
+        <span>Shuffle Playlist</span>
+        <label class="switch"><input type="checkbox" id="amDaily" checked><span class="slider"></span></label>
+      </div>
+      <label class="fld">Fallback Sound (if Spotify/Wi-Fi fails)</label>
+      <select id="amFallback"></select>
+    </div>
+    <label class="fld">Math Challenge to Dismiss (on clock)</label>
+    <select id="amMath">
+      <option value="off">Off (Slide to stop)</option>
+      <option value="easy">Easy (1 problem, e.g. 8 + 7)</option>
+      <option value="medium">Medium (2 problems, e.g. 27 + 16)</option>
+      <option value="hard">Hard (3 problems, e.g. 9 × 7 + 14)</option>
+    </select>
+    <label class="fld">Volume (<span id="amVolLbl">65%</span>)</label>
+    <input type="range" id="amVol" min="10" max="100" value="65" oninput="amVolLbl.textContent=this.value+'%'">
+    <label class="fld">Fade-In Duration (<span id="amFadeLbl">30s</span>)</label>
+    <input type="range" id="amFade" min="0" max="180" step="5" value="30" oninput="amFadeLbl.textContent=this.value+'s'">
+    <div class="row" style="margin-top:18px">
+      <button class="btn danger" id="amDelBtn" onclick="deleteAlarm()">Delete</button>
+      <div style="display:flex;gap:8px;margin-left:auto">
+        <button class="btn" onclick="closeAlarmModal()">Cancel</button>
+        <button class="btn primary" onclick="saveAlarmModal()">Save</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- PICK TARGET ALARM MODAL (from Spotify) -->
+<div id="targetModal" class="modal-bg" onclick="if(event.target===this)this.classList.remove('open')">
+  <div class="modal">
+    <h2 style="margin-top:0">Assign Spotify to Alarm</h2>
+    <div id="targetSub" class="muted" style="margin-bottom:12px"></div>
+    <div id="targetList"></div>
+    <button class="btn" style="width:100%;margin-top:10px" onclick="document.getElementById('targetModal').classList.remove('open')">Cancel</button>
+  </div>
+</div>
+
+<!-- ADD TO PLAYLIST MODAL -->
+<div id="addPlModal" class="modal-bg" onclick="if(event.target===this)this.classList.remove('open')">
+  <div class="modal">
+    <h2 style="margin-top:0">Add Song to Playlist</h2>
+    <div id="addPlSub" class="muted" style="margin-bottom:12px"></div>
+    <div id="addPlList"></div>
+    <button class="btn" style="width:100%;margin-top:10px" onclick="document.getElementById('addPlModal').classList.remove('open')">Cancel</button>
+  </div>
+</div>
+
+<nav class="tabbar">
+  <button class="tb-btn active" onclick="showTab('alarms',this)"><span class="tb-ico">⏰</span>Alarms</button>
+  <button class="tb-btn" onclick="showTab('spotify',this)"><span class="tb-ico">🎵</span>Spotify</button>
+  <button class="tb-btn" onclick="showTab('sounds',this)"><span class="tb-ico">🔔</span>Sounds</button>
+  <button class="tb-btn" onclick="showTab('faces',this)"><span class="tb-ico">🎨</span>Faces</button>
+</nav>
+<div id="toast" class="toast"></div>
+
+<script>
+const FACES = [
+  { id:'flip', name:'Flip' },
+  { id:'horizon', name:'Horizon' },
+  { id:'orbit', name:'Orbit' },
+  { id:'words', name:'Words' },
+  { id:'nixie', name:'Nixie' },
+  { id:'standby_bold', name:'Bold' },
+  { id:'float', name:'Float' },
+  { id:'numerals_duo', name:'Duo' },
+  { id:'watch_modular', name:'Modular' },
+  { id:'watch_analog', name:'Analog' },
+  { id:'classic', name:'Classic' },
+  { id:'standby_night', name:'Night' },
+];
+const COLORS = ['#ff453a','#ff9f0a','#ffd60a','#30d158','#0a84ff','#bf5af2','#1db954','#ffffff'];
+const DAYS = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
+let STATE = null, PLAYLISTS = [], lastSig = '', volDragging = false;
+
+function el(tag, attrs, ...children) {
+  const n = document.createElement(tag);
+  if (attrs) for (const [k,v] of Object.entries(attrs)) {
+    if (k === 'class') n.className = v;
+    else if (k === 'style') n.style.cssText = v;
+    else if (k.startsWith('on')) n.addEventListener(k.slice(2), v);
+    else n.setAttribute(k, v);
+  }
+  for (const c of children) if (c != null) n.appendChild(typeof c === 'string' ? document.createTextNode(c) : c);
+  return n;
+}
+function contrastFg(hex) {
+  const h = (hex || '#ff453a').replace('#','');
+  const r = parseInt(h.slice(0,2),16)||0, g = parseInt(h.slice(2,4),16)||0, b = parseInt(h.slice(4,6),16)||0;
+  return (0.299*r + 0.587*g + 0.114*b) > 155 ? '#000000' : '#ffffff';
+}
+function toast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg; t.style.display = 'block';
+  clearTimeout(t._tid); t._tid = setTimeout(() => t.style.display = 'none', 2600);
+}
+function showTab(name, btn) {
+  document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+  document.querySelectorAll('.tb-btn').forEach(b => b.classList.remove('active'));
+  document.getElementById('tab-' + name).classList.add('active');
+  if (btn) btn.classList.add('active');
+  if (name === 'spotify' && PLAYLISTS.length === 0) loadPlaylists();
+}
+async function api(url, opts) {
+  const r = await fetch(url, opts);
+  if (r.status === 401) {
+    document.getElementById('pairModal').classList.add('open');
+    throw new Error('Pair your phone first');
+  }
+  const result = await r.json();
+  if (!r.ok || result.ok === false) {
+    const message = result.error || result.message || 'Could not complete that action';
+    toast(message);
+    throw new Error(message);
+  }
+  return result;
+}
+document.getElementById('pairForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const code = document.getElementById('pairCode');
+  try {
+    await api('/api/pair', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({code:code.value})});
+    code.value = '';
+    document.getElementById('pairModal').classList.remove('open');
+    await refresh(true);
+  } catch (err) {
+    document.getElementById('pairMessage').textContent = err.message;
+  }
+});
+function fmtTimeText(h, m, fmt) {
+  const mm = String(m).padStart(2,'0');
+  if (fmt === 24) return String(h).padStart(2,'0') + ':' + mm;
+  return `${(h%12)||12}:${mm} ${h>=12?'PM':'AM'}`;
+}
+
+const volSlider = document.getElementById('volSlider');
+volSlider.addEventListener('pointerdown', () => { volDragging = true; });
+volSlider.addEventListener('pointerup', () => { volDragging = false; });
+volSlider.addEventListener('pointercancel', () => { volDragging = false; });
+volSlider.addEventListener('input', () => { document.getElementById('volVal').textContent = volSlider.value + '%'; });
+volSlider.addEventListener('change', () => { volDragging = false; setVol(volSlider.value); });
+
+async function refresh(force) {
+  try {
+    if (document.getElementById('pairModal').classList.contains('open')) return;
+    const previous = STATE;
+    STATE = await api('/api/state');
+    if (previous?.spotify?.username !== STATE.spotify?.username) {
+      PLAYLISTS = [];
+      document.getElementById('spPlaylists').replaceChildren();
+      document.getElementById('spTracksCard').style.display='none';
+      if (STATE.spotify && document.getElementById('tab-spotify').classList.contains('active')) loadPlaylists();
+    }
+    document.getElementById('offlineBanner').style.display = 'none';
+  } catch (e) {
+    if (!document.getElementById('pairModal').classList.contains('open')) document.getElementById('offlineBanner').style.display = 'block';
+    return;
+  }
+  const cfg = STATE.config;
+  const accent = cfg.accent || '#ff453a';
+  document.documentElement.style.setProperty('--accent', accent);
+  document.documentElement.style.setProperty('--accent-fg', contrastFg(accent));
+
+  // Ringing & Spotify status (lightweight, always update)
+  const ar = STATE.alarm_runtime;
+  document.getElementById('ringingBanner').style.display = (ar.state === 'ringing' || ar.state === 'snoozed') ? 'block' : 'none';
+  document.getElementById('snoozeBtn').hidden = ar.state !== 'ringing' || ar.snoozes_left === 0;
+  document.getElementById('ringLabel').textContent = (ar.label || 'Alarm') + (ar.state === 'snoozed' ? ' · Snoozed. Use Stop to cancel this snooze.' : ' · Ringing');
+  if (!volDragging) {
+    volSlider.value = STATE.volume;
+    document.getElementById('volVal').textContent = STATE.volume + '%';
+  }
+
+  const sp = STATE.spotify;
+  const badge = document.getElementById('spBadge');
+  if (sp && sp.username) {
+    badge.textContent = 'Spotify: ' + sp.username; badge.className = 'pill on';
+    document.getElementById('spConnectHelp').style.display = 'none';
+  } else {
+    badge.textContent = 'Spotify: Open app → Smart Clock'; badge.className = 'pill';
+    document.getElementById('spConnectHelp').style.display = 'block';
+  }
+  const np = document.getElementById('npCard');
+  if (sp && sp.track && sp.track.name && !sp.stopped) {
+    np.style.display = 'block';
+    document.getElementById('npTitle').textContent = sp.track.name;
+    document.getElementById('npArtist').textContent = (sp.track.artist_names || []).join(', ');
+    const img = document.getElementById('npCover');
+    img.hidden = !sp.cover_ready;
+    const url = '/api/cover?t=' + encodeURIComponent(sp.track.uri || '');
+    if (sp.cover_ready && img.dataset.src !== url) { img.dataset.src = url; img.src = url; }
+  } else {
+    np.style.display = 'none';
+  }
+
+  const sig = JSON.stringify({ cfg, sounds: STATE.sounds });
+  if (!force && sig === lastSig) return;
+  lastSig = sig;
+
+  // Alarms list (safe DOM, zero innerHTML)
+  document.getElementById('newAlarm').hidden = cfg.alarms.length >= 6;
+  const alEl = document.getElementById('alarmList');
+  alEl.replaceChildren();
+  (cfg.alarms || []).forEach(a => {
+    const src = a.source_type === 'spotify'
+      ? ('🎵 ' + (a.spotify_name || a.spotify_uri) + (a.daily_new_song && !a.spotify_uri?.includes(':track:') ? ' · Shuffle' : ''))
+      : ('🔔 ' + a.sound_file);
+    const mathBadge = a.math && a.math !== 'off' ? (' · Math: ' + a.math) : '';
+    const cb = el('input', { type: 'checkbox' });
+    cb.checked = !!a.enabled;
+    cb.addEventListener('change', () => toggleAlarm(a.id, cb));
+    const sw = el('label', { class: 'switch' }, cb, el('span', { class: 'slider' }));
+    const info = el('div', { style: 'cursor:pointer;flex:1', onclick: () => openAlarmModal(a.id) },
+      el('div', { class: 'alarm-time' }, fmtTimeText(a.hour, a.minute, cfg.time_format)),
+      el('div', { class: 'muted' }, (a.label || 'Alarm') + ' · ' + a.days + mathBadge),
+      el('div', { class: 'muted', style: 'margin-top:3px' }, src),
+    );
+    const testBtn = el('button', { class: 'btn sm', onclick: () => alarmAction('ring', a.id) }, 'Test');
+    const right = el('div', { style: 'display:flex;align-items:center;gap:10px' }, testBtn, sw);
+    alEl.appendChild(el('div', { class: 'alarm-item' }, el('div', { class: 'row' }, info, right)));
+  });
+
+  // Sounds list (safe DOM + warn if used by an alarm)
+  const sEl = document.getElementById('soundList');
+  sEl.replaceChildren();
+  (STATE.sounds || []).forEach(s => {
+    const usedBy = (cfg.alarms || []).filter(a => a.sound_file === s.name || a.fallback_sound === s.name);
+    const row = el('div', { class: 'list-row' },
+      el('div', null, el('strong', null, s.name), el('div', { class: 'muted' }, Math.round(s.size/1024) + ' KB' + (usedBy.length ? ' · In use' : ''))),
+      el('div', { style: 'display:flex;gap:8px' },
+        el('button', { class: 'btn sm', onclick: () => previewSound(s.name) }, 'Play'),
+        s.builtin ? null : el('button', { class: 'btn sm danger', onclick: () => deleteSound(s.name, usedBy.length) }, 'Delete'),
+      ),
+    );
+    sEl.appendChild(row);
+  });
+
+  // Faces & Swatches
+  const fg = document.getElementById('faceGrid');
+  fg.replaceChildren();
+  FACES.forEach(f => {
+    const thumb = el('img', { class: 'face-thumb', alt:'', src: '/thumb/' + f.id, style:'width:100%;height:auto' });
+    const card = el('div', { class: 'face-card' + (cfg.face === f.id ? ' active' : ''), onclick: () => saveSetting({ face: f.id }) },
+      thumb, el('div', { class: 'face-name' }, f.name));
+    fg.appendChild(card);
+  });
+  const swRow = document.getElementById('swatchRow');
+  swRow.replaceChildren();
+  COLORS.forEach(c => {
+    swRow.appendChild(el('div', {
+      class: 'swatch' + (accent.toLowerCase() === c ? ' active' : ''),
+      style: 'background:' + c,
+      onclick: () => saveSetting({ accent: c }),
+    }));
+  });
+  renderSettings(cfg);
+}
+
+function renderSettings(cfg) {
+  document.getElementById('setWxBg').checked = cfg.weather_bg !== false;
+  document.getElementById('setAnim').checked = cfg.clock_anim !== false;
+  document.getElementById('setNight').checked = cfg.night_mode_auto !== false;
+  document.getElementById('setNumerals').value = cfg.numerals || 'arabic';
+  document.getElementById('setIconStyle').value = cfg.icon_style || 'ha';
+  document.getElementById('setTimeFmt').value = String(cfg.time_format || 12);
+  document.getElementById('setTempUnit').value = cfg.temp_unit || 'F';
+  document.getElementById('curCity').textContent = (cfg.location && cfg.location.city) || 'Auto';
+}
+
+async function saveSetting(obj) {
+  try {
+    await api('/api/settings', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(obj) });
+    toast('Saved');
+  } catch {
+    if (STATE) renderSettings(STATE.config);
+    toast('Could not save. Check your connection and try again.');
+  } finally {
+    lastSig = '';
+    await refresh(true);
+  }
+}
+async function toggleAlarm(id, cb) {
+  const enabled = cb.checked;
+  cb.disabled = true;
+  try {
+    await api('/api/alarms', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({id,enabled}) });
+  } catch {
+    cb.checked = !enabled;
+  } finally {
+    cb.disabled = false;
+    lastSig = '';
+    refresh(true);
+  }
+}
+async function alarmAction(action, id) {
+  const res = await api('/api/alarms/action', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ action, id, source: 'web', occurrence: STATE.alarm_runtime.occurrence }),
+  });
+  toast(res.ok ? ('Alarm: ' + action) : (res.error || 'Failed'));
+  setTimeout(() => refresh(true), 400);
+}
+async function setVol(v) {
+  await api('/api/volume', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ volume: +v }) });
+}
+function uploadSound() {
+  const f = document.getElementById('soundFile').files[0];
+  if (!f) return toast('Pick an audio file first');
+  if (f.size >= 50 * 1024 * 1024) return toast('Choose an audio file smaller than 50 MB');
+  const fd = new FormData(); fd.append('file', f);
+  const prog = document.getElementById('uploadProg'), bar = document.getElementById('uploadBar');
+  prog.style.display = 'block'; bar.style.width = '5%';
+  const xhr = new XMLHttpRequest();
+  xhr.open('POST', '/api/sounds/upload');
+  xhr.upload.onprogress = e => { if (e.lengthComputable) bar.style.width = Math.round(e.loaded / e.total * 100) + '%'; };
+  xhr.onload = () => {
+    prog.style.display = 'none'; bar.style.width = '0%';
+    try {
+      const res = JSON.parse(xhr.responseText);
+      if (res.ok) { toast('Uploaded ' + res.name); document.getElementById('soundFile').value = ''; refresh(true); }
+      else toast('Error: ' + (res.error || 'upload failed'));
+    } catch { toast('Upload failed'); }
+  };
+  xhr.onerror = () => { prog.style.display = 'none'; toast('Network error'); };
+  xhr.send(fd);
+}
+async function previewSound(name) {
+  await api('/api/sounds/preview', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ name }) });
+  toast('Playing ' + name);
+}
+async function deleteSound(name, usedCount) {
+  const msg = usedCount ? `"${name}" is used by ${usedCount} alarm(s). Delete anyway?` : `Delete "${name}"?`;
+  if (!confirm(msg)) return;
+  await api('/api/sounds/delete', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ name }) });
+  toast('Deleted'); refresh(true);
+}
+async function spCtrl(cmd) {
+  await api('/api/spotify/control', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ cmd }) });
+  setTimeout(() => refresh(false), 400);
+}
+async function loadPlaylists() {
+  const box = document.getElementById('spPlaylists');
+  box.replaceChildren(el('div', { class: 'muted' }, 'Loading playlists...'));
+  const res = await api('/api/spotify/playlists');
+  if (!res.connected) {
+    box.replaceChildren(el('div', { class: 'muted' }, 'Connect Spotify first by picking Smart Clock in your Spotify app.'));
+    return;
+  }
+  PLAYLISTS = res.items || [];
+  box.replaceChildren();
+  PLAYLISTS.forEach(p => {
+    const info = el('div', { style: 'flex:1;min-width:0;cursor:pointer', onclick: () => openPlaylist(p.uri, p.name) },
+      el('strong', null, p.name),
+      el('div', { class: 'muted' }, p.track_count ? (p.track_count + ' tracks') : 'Collection'),
+    );
+    const acts = el('div', { style: 'display:flex;gap:6px' },
+      el('button', { class: 'btn sm green', onclick: () => spPlay(p.uri, true) }, 'Play'),
+      el('button', { class: 'btn sm', onclick: () => pickTargetAlarm(p.uri, p.name, 'playlist') }, 'Alarm'),
+    );
+    box.appendChild(el('div', { class: 'list-row' }, info, acts));
+  });
+}
+async function openPlaylist(uri, name) {
+  const card = document.getElementById('spTracksCard');
+  const list = document.getElementById('spTracksList');
+  document.getElementById('spTracksTitle').textContent = name;
+  card.style.display = 'block';
+  list.replaceChildren(el('div', { class: 'muted' }, 'Loading tracks...'));
+  const res = await api('/api/spotify/tracks?uri=' + encodeURIComponent(uri));
+  list.replaceChildren();
+  (res.tracks || []).forEach(t => {
+    const info = el('div', { style: 'flex:1;min-width:0' },
+      el('strong', null, t.name), el('div', { class: 'muted' }, t.artist));
+    const acts = el('div', { style: 'display:flex;gap:6px' },
+      el('button', { class: 'btn sm green', onclick: () => spPlay(uri, false, t.uri) }, 'Play'),
+      el('button', { class: 'btn sm', onclick: () => spLike(t.uri) }, '♥'),
+      el('button', { class: 'btn sm', onclick: () => openAddToPlaylist(t.uri, t.name) }, '+Pl'),
+      el('button', { class: 'btn sm', onclick: () => pickTargetAlarm(t.uri, t.name, 'track') }, 'Alarm'),
+    );
+    list.appendChild(el('div', { class: 'list-row' }, info, acts));
+  });
+}
+async function spSearch() {
+  const q = document.getElementById('spQuery').value.trim();
+  const type = document.getElementById('spSearchType').value;
+  if (!q) return;
+  const box = document.getElementById('spSearchResults');
+  box.replaceChildren(el('div', { class: 'muted' }, 'Searching...'));
+  let res;
+  try {
+    res = await api(`/api/spotify/search?q=${encodeURIComponent(q)}&type=${type}`);
+  } catch (error) {
+    box.replaceChildren(el('div', {class:'muted'}, error.message));
+    return;
+  }
+  box.replaceChildren();
+  if (!(res.items || []).length) { box.appendChild(el('div', { class: 'muted' }, 'No results.')); return; }
+  res.items.forEach(it => {
+    const isPl = it.uri.includes(':playlist:');
+    const info = el('div', { style: 'flex:1;min-width:0' }, el('strong', null, it.name), el('div', { class: 'muted' }, it.artist));
+    const acts = el('div', { style: 'display:flex;gap:6px' },
+      el('button', { class: 'btn sm green', onclick: () => spPlay(it.uri, isPl) }, 'Play'),
+      !isPl ? el('button', { class: 'btn sm', onclick: () => spLike(it.uri) }, '♥') : null,
+      !isPl ? el('button', { class: 'btn sm', onclick: () => openAddToPlaylist(it.uri, it.name) }, '+Pl') : null,
+      el('button', { class: 'btn sm', onclick: () => pickTargetAlarm(it.uri, it.name, isPl ? 'playlist' : 'track') }, 'Alarm'),
+    );
+    box.appendChild(el('div', { class: 'list-row' }, info, acts));
+  });
+}
+async function spPlay(uri, shuffle, skip) {
+  const res = await api('/api/spotify/play', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ uri, shuffle, skip_to_uri: skip || null }) });
+  toast(res.ok ? 'Playing on Smart Clock' : 'Spotify playback failed');
+  setTimeout(() => refresh(false), 600);
+}
+async function spLike(trackUri) {
+  const res = await api('/api/spotify/like', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ track_uri: trackUri, liked: true }) });
+  toast(res.ok ? 'Added to Liked Songs' : 'Could not like song');
+}
+async function openAddToPlaylist(trackUri, trackName) {
+  if (!PLAYLISTS.length) await loadPlaylists();
+  const editable = PLAYLISTS.filter(p => p.can_edit);
+  document.getElementById('addPlSub').textContent = trackName;
+  const list = document.getElementById('addPlList');
+  list.replaceChildren();
+  if (!editable.length) list.appendChild(el('div', { class: 'muted' }, 'No editable playlists found.'));
+  editable.forEach(p => {
+    const btn = el('button', { class: 'btn', style: 'width:100%;margin-bottom:8px;text-align:left', onclick: async () => {
+      const chk = await api(`/api/spotify/playlist/contains?playlist_uri=${encodeURIComponent(p.uri)}&track_uri=${encodeURIComponent(trackUri)}`);
+      if (chk.contains && !confirm(`"${trackName}" is already in "${p.name}". Add again?`)) return;
+      const r = await api('/api/spotify/playlist/add', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ playlist_uri: p.uri, track_uri: trackUri }) });
+      document.getElementById('addPlModal').classList.remove('open');
+      toast(r.ok ? ('Added to ' + p.name) : 'Failed to add track');
+    }}, p.name);
+    list.appendChild(btn);
+  });
+  document.getElementById('addPlModal').classList.add('open');
+}
+function pickTargetAlarm(uri, name, type) {
+  document.getElementById('targetSub').textContent = name;
+  const list = document.getElementById('targetList');
+  list.replaceChildren();
+  const cfg = STATE.config;
+  const override = { enabled:true, source_type: 'spotify', spotify_uri: uri, spotify_name: name, spotify_type: type, daily_new_song: type !== 'track' };
+  if (cfg.alarms.length < 6) list.appendChild(el('button', { class: 'btn primary', style: 'width:100%;margin-bottom:10px', onclick: () => {
+    document.getElementById('targetModal').classList.remove('open');
+    openAlarmModal(null, override);
+  }}, '+ Create New Alarm'));
+  (cfg.alarms || []).forEach(a => {
+    list.appendChild(el('button', { class: 'btn', style: 'width:100%;margin-bottom:8px;text-align:left', onclick: () => {
+      document.getElementById('targetModal').classList.remove('open');
+      openAlarmModal(a.id, override);
+    }}, `${fmtTimeText(a.hour, a.minute, cfg.time_format)} · ${a.label || 'Alarm'} (${a.days})`));
+  });
+  document.getElementById('targetModal').classList.add('open');
+}
+function populateSoundSelects(selSound, selFb) {
+  const sounds = (STATE && STATE.sounds) || [];
+  ['amSoundFile','amFallback'].forEach((id, idx) => {
+    const s = document.getElementById(id);
+    s.replaceChildren();
+    sounds.forEach(it => { const o = el('option', { value: it.name }, it.name); s.appendChild(o); });
+    if (idx === 0 && selSound) s.value = selSound;
+    if (idx === 1 && selFb) s.value = selFb;
+    if (!s.value) s.value='chime.wav';
+  });
+}
+function populatePlaylistSelect(curUri, curName) {
+  const s = document.getElementById('amSpPlaylist');
+  s.replaceChildren(el('option', { value: '' }, '-- Pick from your playlists --'));
+  PLAYLISTS.forEach(p => s.appendChild(el('option', { value: p.uri }, p.name)));
+  if (curUri) s.value = curUri;
+  document.getElementById('amSpSelected').textContent = curName ? ('Selected: ' + curName) : '';
+}
+function setShuffle(uri, enabled) {
+  const track = (uri || '').includes(':track:');
+  document.getElementById('shuffleRow').style.display = track ? 'none' : 'flex';
+  document.getElementById('amDaily').checked = !track && enabled;
+}
+function onPickSpPlaylist() {
+  const s = document.getElementById('amSpPlaylist');
+  if (s.value) {
+    const nm = s.options[s.selectedIndex].textContent;
+    setShuffle(s.value, true);
+    document.getElementById('amSpUri').value = s.value;
+    document.getElementById('amSpName').value = nm;
+    document.getElementById('amSpSelected').textContent = 'Selected: ' + nm;
+  }
+}
+function toggleSourceFields() {
+  const v = document.getElementById('amSource').value;
+  document.getElementById('amSoundBox').style.display = v === 'sound' ? 'block' : 'none';
+  document.getElementById('amSpotifyBox').style.display = v === 'spotify' ? 'block' : 'none';
+}
+function toggleCustomDays() {
+  document.getElementById('amCustomDays').style.display = document.getElementById('amDays').value === 'Custom' ? 'flex' : 'none';
+}
+function buildCustomDays(selectedCsv) {
+  const set = new Set((selectedCsv || '').split(',').map(x => x.trim()).filter(Boolean));
+  const box = document.getElementById('amCustomDays');
+  box.replaceChildren();
+  DAYS.forEach(d => {
+    const b = el('button', { type: 'button', class: 'day-pill' + (set.has(d) ? ' on' : '') }, d);
+    b.addEventListener('click', () => b.classList.toggle('on'));
+    box.appendChild(b);
+  });
+}
+async function openAlarmModal(id, override) {
+  if (STATE.spotify && !PLAYLISTS.length) loadPlaylists().then(() => populatePlaylistSelect(document.getElementById('amSpUri').value, document.getElementById('amSpName').value)).catch(()=>{});
+  let a = id ? (STATE.config.alarms || []).find(x => x.id === id) : null;
+  const isNew = !a;
+  a = Object.assign({
+    id: 0, enabled: true, hour: 7, minute: 0, days: 'Every day', label: 'Alarm',
+    volume: 65, fade_seconds: 30, source_type: 'sound', sound_file: 'chime.wav',
+    spotify_uri: '', spotify_name: '', spotify_type: 'playlist', daily_new_song: true,
+    fallback_sound: 'chime.wav', math: 'off',
+  }, a || {}, override || {});
+  document.getElementById('amTitle').textContent = isNew ? 'New Alarm' : 'Edit Alarm';
+  document.getElementById('amId').value = a.id;
+  document.getElementById('amEnabled').checked = !!a.enabled;
+  document.getElementById('amTime').value = String(a.hour).padStart(2,'0') + ':' + String(a.minute).padStart(2,'0');
+  document.getElementById('amLabel').value = a.label || '';
+  const presets = ['Every day','Weekdays','Weekends','Once'];
+  if (presets.includes(a.days)) {
+    document.getElementById('amDays').value = a.days;
+    buildCustomDays('Mon,Tue,Wed,Thu,Fri');
+  } else {
+    document.getElementById('amDays').value = 'Custom';
+    buildCustomDays(a.days);
+  }
+  toggleCustomDays();
+  document.getElementById('amSource').value = a.source_type || 'sound';
+  populateSoundSelects(a.sound_file, a.fallback_sound);
+  populatePlaylistSelect(a.spotify_uri, a.spotify_name);
+  document.getElementById('amSpUri').value = a.spotify_uri || '';
+  document.getElementById('amSpName').value = a.spotify_name || '';
+  setShuffle(a.spotify_uri, a.daily_new_song !== false);
+  document.getElementById('amMath').value = a.math || 'off';
+  document.getElementById('amVol').value = a.volume || 65;
+  document.getElementById('amVolLbl').textContent = (a.volume || 65) + '%';
+  document.getElementById('amFade').value = a.fade_seconds ?? 30;
+  document.getElementById('amFadeLbl').textContent = (a.fade_seconds ?? 30) + 's';
+  document.getElementById('amDelBtn').style.display = isNew ? 'none' : 'inline-block';
+  toggleSourceFields();
+  document.getElementById('alarmModal').classList.add('open');
+}
+function closeAlarmModal() { document.getElementById('alarmModal').classList.remove('open'); }
+async function saveAlarmModal() {
+  if (!document.getElementById('amTime').value) return toast('Choose a time');
+  const [h, m] = document.getElementById('amTime').value.split(':').map(Number);
+  let days = document.getElementById('amDays').value;
+  if (days === 'Custom') {
+    const picked = [...document.querySelectorAll('#amCustomDays .day-pill.on')].map(b => b.textContent);
+    days = picked.length ? picked.join(',') : 'Every day';
+  }
+  const spUri = document.getElementById('amSpUri').value.trim();
+  const body = {
+    id: +document.getElementById('amId').value,
+    enabled: document.getElementById('amEnabled').checked,
+    hour: h, minute: m,
+    label: document.getElementById('amLabel').value.trim() || 'Alarm',
+    days,
+    source_type: document.getElementById('amSource').value,
+    sound_file: document.getElementById('amSoundFile').value,
+    spotify_uri: spUri,
+    spotify_name: document.getElementById('amSpName').value.trim() || spUri,
+    spotify_type: spUri.includes(':track:') ? 'track' : 'playlist',
+    daily_new_song: document.getElementById('amDaily').checked,
+    fallback_sound: document.getElementById('amFallback').value,
+    math: document.getElementById('amMath').value,
+    volume: +document.getElementById('amVol').value,
+    fade_seconds: +document.getElementById('amFade').value,
+  };
+  await api('/api/alarms', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) });
+  closeAlarmModal(); toast('Alarm saved'); refresh(true);
+}
+async function deleteAlarm() {
+  const id = +document.getElementById('amId').value;
+  if (!id || !confirm('Delete this alarm?')) return;
+  await api('/api/alarms/delete', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ id }) });
+  closeAlarmModal(); toast('Alarm deleted'); refresh(true);
+}
+async function searchCity() {
+  const q = document.getElementById('cityInput').value.trim();
+  if (!q) return;
+  const res = await api('/api/geocode?q=' + encodeURIComponent(q));
+  const box = document.getElementById('cityResults');
+  box.replaceChildren();
+  (res.results || []).forEach(r => {
+    const label = [r.name, r.admin1, r.country].filter(Boolean).join(', ');
+    box.appendChild(el('button', { class: 'btn sm', style: 'margin:4px', onclick: () => {
+      saveSetting({ location: { lat: r.latitude, lon: r.longitude, city: r.name } });
+      box.replaceChildren();
+    }}, label));
+  });
+}
+refresh(true);
+setInterval(() => refresh(false), 4000);
+</script>
+</body>
+</html>
