@@ -17,7 +17,7 @@ Use this **optional application overlay** on an existing Alpine Lenovo Smart Clo
 Prerequisites include the [original Alpine setup](../README.md), a backed-up unit, a working /data mount for persistent storage, and the same Linux AArch64 cross compiler and LVGL v9.6.0 tree as the stock build. The host also needs a native C compiler for the bundled Nixie artwork generator.
 
 ```sh
-python3 standalone/test_clockd.py
+python3 -m unittest discover -s standalone -p 'test_*.py'
 export BUILD=/path/to/build
 sh standalone/build.sh
 make -C userspace/clockface LVGL="$BUILD/lvgl" OUT="$BUILD/clockface-out" test-standalone
@@ -28,8 +28,16 @@ The optional touch test runs under `qemu-aarch64-static` and needs no device. Th
 1. On the clock, verify that `mountpoint /data` succeeds, that its existing mount is recorded in `/etc/fstab`, and that there is room on both filesystems. This overlay does not prepare or format storage.
 2. Provide Python 3, FFmpeg, ALSA utilities and jq on Alpine. Provide an AArch64 build of [go-librespot](https://github.com/devgianlu/go-librespot) at `/usr/local/bin/go-librespot` with the local API, search and metadata support. Tested against v0.10.8. Create `/data/sounds` and `/data/spotify` and keep the latter private. For a fresh installation use [config.example.yml](config.example.yml) as `/data/spotify/config.yml`. Preserve existing credentials and configuration on updates.
 3. Keep a private backup of `/etc/inittab`, `/etc/clock`, `/usr/local` and the persistent clock data. Wait until no alarm is active. Transfer the archive to `/tmp`, compare SHA-256 with the build output and inspect its contents. Extract into a staging directory. As root, copy the staged files to the corresponding paths under /, using new files and rename for running executables. Preserve modes. Restart the clock for the new inittab to take effect.
-4. Verify the display and network time. Check `/run/clock/alarm`, `/run/clock/forecast`, `/run/clock/lux` and the two service logs in `/var/log`. Pair a browser and test an alarm. To revert the app, restore the backed-up files and original inittab and reboot.
+4. Verify the display and network time. Check `/run/clock/alarm`, `/run/clock/forecast`, `/run/clock/lux` and the service logs in `/var/log`. Pair a browser and test an alarm. To revert the app, restore the backed-up files and original inittab and reboot.
 
-On a conversion from Home Assistant, move any old `/etc/clock/ha.conf` to your private backup to turn off volume notifications. Spotify waits for Wi-Fi and network time. The daemon checks the two service logs every minute and keeps the last 128 KiB of oversized logs in .prev files.
+On a conversion from Home Assistant, move any old `/etc/clock/ha.conf` to your private backup to turn off volume notifications. Spotify waits for Wi-Fi and network time. The daemon checks the service logs every minute and keeps the last 128 KiB of oversized logs in .prev files.
 
 Persistent settings are in `/data/config.json`. A second copy is kept in `/data/config.json.good` for recovery. Invalid configurations are preserved with a .bad suffix before recovery. The daemon publishes state under `/run/clock` using atomic file replacement. The LVGL process never needs access to Spotify credentials. Keep the player API on loopback. The Barlow and Inter fonts include their respective OFL license files.
+
+### Direct playback with Spotify Soloist
+
+The optional [Spotify Soloist player](https://developer.spotify.com/personal/documentation/soloist) handles playback, transport, volume and alarms locally. The existing go-librespot session still supplies playlists, search and library edits. Select **Smart Clock Audio** in Spotify to pair Soloist once. The older **Smart Clock** entry belongs to go-librespot. A phone does not need to stay connected. Test an alarm with the clock idle after setup. Keep a local alarm sound available for connectivity or player failures.
+
+The application archive contains the launcher and control adapter. Spotify distributes the [ARM64 Linux build](https://developer.spotify.com/personal/documentation/soloist/reference/downloads-and-updates) separately. Soloist builds expire after 90 days. On a configured clock, clockd checks for a replacement automatically once the installed build is 45 days old. Keep the private state directory across updates. Check the version with `clock-soloist --version`, login with `clock-soloist ctl status`, and the expiry at startup in `/var/log/soloist.log`. Playback uses the loopback control socket and a private PulseAudio sink on the shared ALSA output.
+
+See [Soloist setup and updates](SOLOIST.md) for the private runtime, pairing and upgrade procedure.

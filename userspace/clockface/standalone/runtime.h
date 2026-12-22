@@ -248,7 +248,8 @@ static void responses(void)
 				show_toast("Alarm still active. Try again.");
 			if (strcmp(alarm_state, "ringing")) {
 				if (!m->ok)
-					show_toast("Could not complete that action");
+					show_toast(m->what == START_PLAY ? "Spotify playback did not start"
+									 : "Could not complete that action");
 				else
 					switch (m->what) {
 					case SAVE_ALARM:
