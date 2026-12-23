@@ -92,6 +92,8 @@
   <form class="modal" id="pairForm">
     <h2>Pair with Smart Clock</h2>
     <p>Tap the clock, then open Settings → System to find your code.</p>
+    <label class="fld" for="pairName">Phone name</label>
+    <input id="pairName" maxlength="20" pattern="[a-zA-Z0-9 _\-]+" placeholder="My phone" required>
     <label class="fld" for="pairCode">Six-digit code</label>
     <input id="pairCode" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required autocomplete="off">
     <p id="pairMessage" role="alert"></p>
@@ -250,11 +252,14 @@
         <option value="C">Celsius (°C)</option>
       </select>
     </div>
-    <label class="fld">Weather City (current: <span id="curCity">Auto</span>)</label>
+    <label class="fld">Weather City (current: <span id="curCity">Off</span>)</label>
     <div class="row">
       <input id="cityInput" placeholder="Enter city name...">
       <button class="btn" onclick="searchCity()">Search</button>
     </div>
+    <p>City searches and approximate coordinates go to Open-Meteo.</p>
+    <button class="btn" onclick="saveSetting({weather_off:true})">Turn weather off</button>
+    <button class="btn" onclick="api('/api/logout',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).then(()=>location.reload())">Unpair this phone</button>
     <div id="cityResults" style="margin-top:8px"></div>
   </div>
 </div>
@@ -413,7 +418,7 @@ document.getElementById('pairForm').addEventListener('submit', async e => {
   e.preventDefault();
   const code = document.getElementById('pairCode');
   try {
-    await api('/api/pair', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({code:code.value})});
+    await api('/api/pair', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({code:code.value,name:document.getElementById('pairName').value})});
     code.value = '';
     document.getElementById('pairModal').classList.remove('open');
     await refresh(true);
@@ -558,7 +563,7 @@ function renderSettings(cfg) {
   document.getElementById('setIconStyle').value = cfg.icon_style || 'ha';
   document.getElementById('setTimeFmt').value = String(cfg.time_format || 12);
   document.getElementById('setTempUnit').value = cfg.temp_unit || 'F';
-  document.getElementById('curCity').textContent = (cfg.location && cfg.location.city) || 'Auto';
+  document.getElementById('curCity').textContent = (cfg.location && cfg.location.city) || 'Off';
 }
 
 async function saveSetting(obj) {

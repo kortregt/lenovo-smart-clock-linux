@@ -68,8 +68,8 @@ kernel build embeds.
    plus network ([05](05-usb-and-alpine.md)).
 4. Unless the command line contains `clock.shell`, mounts `system_b` and `switch_root`s
    into the Alpine system there.
-5. Otherwise, or if that fails, stays as a rescue shell: shell on the USB serial port, and
-   telnet on the USB network.
+5. Only an explicit `clock.shell` boot opens the serial rescue shell. A failed normal mount
+   waits for recovery without opening a shell. The new initramfs does not start Telnet.
 
 `build/boot_rescue.img` is the same kernel with `clock.shell` in its header command line.
 Boot it with `fastboot boot` to get the rescue shell whatever is on `system_b`.

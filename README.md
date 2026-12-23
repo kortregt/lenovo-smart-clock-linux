@@ -27,19 +27,22 @@ sideways or down for the forecast. Long-press the time to browse [all 12 clock f
 - **Music** — Search Spotify, browse playlists and Liked Songs, then choose **Play now**
   or **Wake to this song**. [Spotify Soloist](standalone/SOLOIST.md) streams directly
   on the clock after pairing. The phone can disconnect. The clock also works as a
-  [Bluetooth speaker](docs/10-bluetooth.md).
+  [Bluetooth speaker](standalone/SECURITY.md).
 - **Display and weather** — Choose a 12- or 24-hour clock, accent color, weather
   scenes and automatic night mode. The light sensor adjusts the backlight.
   Forecasts come from Open-Meteo.
 - **Phone controls** — On the same trusted Wi-Fi network, open the address shown in
   **Settings → System** and enter the six-digit code. You can edit alarms, set the
-  alarm fade-in, upload sounds and choose a weather location. Keep the unencrypted
-  web interface on your local network.
+  alarm fade-in, upload sounds and choose a weather location. Use the HTTPS address on port 8443 after
+  [installing the device certificate](standalone/SECURITY.md).
 
 Local alarms can ring offline once the clock has the correct time. After a cold boot,
 let it synchronize the time and check the time zone. Test an alarm before relying on it.
 
 ## Installation
+
+> **Security migration required.** Follow the [certificate, account, firewall and recovery guide](standalone/SECURITY.md)
+> before installing this standalone release. Developer Mode is PIN-protected and SSH is off at startup.
 
 The standalone build is an **application overlay** for Alpine Linux. The base Linux
 image still starts the original Home Assistant services. Installing the overlay

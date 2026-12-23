@@ -208,6 +208,40 @@ int main(void)
 	tap(650, 380, STYLE);
 	tap(715, 42, SYSTEM);
 	test_wifi();
+	fixture(HARDWARE_DIR "security", "0 0 0 0\nLocked\n");
+	tap(600, 383, PRIVACY);
+	tap(160, 160, PIN_ENTRY);
+	for (int i = 0; i < 6; i++)
+		tap(448, 125, PIN_ENTRY);
+	tap(702, 403, PIN_ENTRY);
+	assert(!*test_admin);
+	for (int i = 0; i < 6; i++)
+		tap(448, 125, PIN_ENTRY);
+	tap(702, 403, PRIVACY);
+	assert(!strcmp(test_admin, "create 111111 111111"));
+	assert(!*pin_digits && !*pin_first);
+	tap(555, 164, PRIVACY);
+	assert(!strcmp(test_admin, "pair"));
+	tap(86, 43, SYSTEM);
+	fixture(HARDWARE_DIR "security", "1 0 0 0\nLocked\n");
+	tap(600, 383, PRIVACY);
+	tap(160, 160, PIN_ENTRY);
+	tap(448, 125, PIN_ENTRY);
+	tap(85, 35, PRIVACY);
+	assert(!*pin_digits && !*pin_first);
+	tap(160, 160, PIN_ENTRY);
+	for (int i = 0; i < 6; i++)
+		tap(448, 125, PIN_ENTRY);
+	tap(702, 403, PRIVACY);
+	assert(!strcmp(test_admin, "unlock 111111"));
+	tap(86, 43, SYSTEM);
+	fixture(HARDWARE_DIR "security", "1 900 0 0\nUnlocked\n");
+	tap(600, 383, PRIVACY);
+	tap(160, 160, PRIVACY);
+	assert(!strcmp(test_admin, "lock"));
+	tap(86, 43, SYSTEM);
+	unlink(HARDWARE_DIR "security");
+
 	tap(416, 44, GALLERY);
 	tap(82, 42, HOME);
 	press(330, 180, 800);

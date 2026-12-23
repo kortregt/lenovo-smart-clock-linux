@@ -121,7 +121,9 @@ enum view {
 	SEARCH,
 	ACTIONS,
 	ADD_TO,
-	TARGET
+	TARGET,
+	PRIVACY,
+	PIN_ENTRY
 };
 static enum view view = HOME;
 static struct alarm_rec draft;
@@ -133,8 +135,10 @@ static bool home_visible(void)
 	return view == HOME && lv_obj_is_hidden(ring_panel) && lv_obj_is_hidden(np_panel) &&
 	       lv_obj_is_hidden(forecast_panel);
 }
+static void clear_pin(void);
 static void home(void)
 {
+	clear_pin();
 	if (view == WIFI_INPUT)
 		lv_obj_clean(page);
 	view = HOME;
@@ -145,6 +149,7 @@ static void home(void)
 }
 static void screen(enum view v)
 {
+	clear_pin();
 	cancel_page_request();
 	view = v;
 	lv_obj_clean(page);
@@ -166,6 +171,7 @@ static void pick_settings(lv_event_t *e)
 	settings(user_id(e));
 }
 #include "wifi.h"
+#include "security.h"
 static void change_setting(lv_event_t *e)
 {
 	int k = user_id(e);
@@ -267,15 +273,16 @@ static void settings(int tab)
 			LV_ALIGN_RIGHT_MID, -24, 0);
 		title(page, 34, 182, 730, "Connect your phone on the same Wi-Fi", 25, W_);
 		char url[128];
-		snprintf(url, sizeof url, "http://%s", cur_ip);
+		snprintf(url, sizeof url, "https://%s:8443", cur_ip);
 		title(page, 34, 216, 730, *cur_ip ? url : "Join Wi-Fi to see the clock’s address", 32, AMB);
 		lv_obj_t *pair = box(page, 24, 268, 752, 72, CARD, 20);
 		title(pair, 20, 19, 410, "Phone pairing code", 28, W_);
 		text_at(pair, semi(38), AMB, pair_code, LV_ALIGN_RIGHT_MID, -24, 0);
-		title(page, 34, 362, 730,
+		title(page, 34, 362, 415,
 		      sp_connected ? "Spotify connected" : "Spotify · Select Smart Clock in Spotify Connect",
 		      29, GRN);
-		title(page, 34, 416, 730, *cur_city ? cur_city : "Set your weather location from your phone",
+		button(page, 460, 356, 315, 96, "Privacy & security", CARD, AMB, privacy, 0);
+		title(page, 34, 416, 415, *cur_city ? cur_city : "Set your weather location from your phone",
 		      25, G_);
 	}
 }

@@ -3,5 +3,5 @@
 API="http://127.0.0.1/api/spotify/control"
 cmd="${1:-}"
 [ -n "$cmd" ] || exit 1
-wget -q -T 4 -O /dev/null --header "Content-Type: application/json" \
-  --post-data "{\"cmd\":\"$cmd\"}" "$API" 2>/dev/null
+curl -q --unix-socket /run/clock/app/api.sock -fsS --max-time 4 -o /dev/null --header "Content-Type: application/json" \
+  --data "{\"cmd\":\"$cmd\"}" "$API" 2>/dev/null

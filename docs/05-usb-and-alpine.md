@@ -1,5 +1,8 @@
 # 05 — USB console and Alpine Linux
 
+The standalone overlay disables normal serial login. See [Developer Mode](../standalone/SECURITY.md)
+for temporary SSH. The serial shell below applies to an explicit rescue boot and the original development image.
+
 ## A shell over USB, no UART needed
 
 The clock's USB-A port can be a USB *device*, which is how fastboot works. The kernel can do
@@ -20,7 +23,7 @@ accessory) and a new network interface. The clock is `192.168.7.2`; give the Mac
 
 ```sh
 screen /dev/cu.usbmodem* 115200                       # serial shell
-sudo ifconfig enX 192.168.7.1 netmask 255.255.255.0   # then telnet/ssh 192.168.7.2
+sudo ifconfig enX 192.168.7.1 netmask 255.255.255.0   # SSH when enabled
 ```
 
 Known problem: the USB network link handles pings and interactive use, but **bulk

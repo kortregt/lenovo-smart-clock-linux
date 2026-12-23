@@ -1,7 +1,8 @@
 #!/bin/sh
+if [ "$(id -u)" = 0 ]; then exec su-exec clocksvc "$0" "$@"; fi
+umask 077
 # Keep Spotify's ARM64/glibc runtime private on the Alpine clock.
 set -eu
-umask 077
 base=/data/soloist
 export HOME=$base/state XDG_RUNTIME_DIR=/run/soloist
 export PULSE_SERVER=unix:$XDG_RUNTIME_DIR/pulse.sock
@@ -21,7 +22,7 @@ while ! mountpoint -q /data || [ ! -f "$base/enabled" ] ||
     sleep 5
 done
 mkdir -p "$XDG_RUNTIME_DIR" "$HOME" "$base/cache"
-exec >>/var/log/soloist.log 2>&1
+exec >>/var/log/smartclock/soloist.log 2>&1
 # Use a private socket and the same ALSA dmix output as local alarms.
 pulse=$base/pulse
 if ! LD_LIBRARY_PATH="$pulse/lib:$pulse/lib/modules:/usr/lib/pulseaudio" \

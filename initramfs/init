@@ -2,8 +2,8 @@
 # Minimal Linux init for the Lenovo Smart Clock (gen 1), booted with `fastboot boot`.
 # Sets up a USB gadget (CDC-ACM serial = /dev/cu.usbmodem* on macOS, plus CDC-ECM network,
 # clock = 192.168.7.2), then switch_roots into the Alpine rootfs on system_b. With
-# clock.shell on the kernel cmdline, or if system_b can't be used, it stays here and serves
-# a rescue shell on the serial port and telnet.
+# clock.shell on the kernel cmdline, it stays here and serves
+# a rescue shell on the serial port only.
 #
 # Backlight progress signal (there is no other output without UART):
 #   2 slow blinks  -> this init started
@@ -129,13 +129,13 @@ if ! grep -qw clock.shell /proc/cmdline; then
 	else
 		log "could not mount system_b ('$ROOTDEV')"
 	fi
-	log "falling back to the initramfs shell"
+	log "rootfs unavailable; use the explicit clock.shell recovery image"
+	while :; do sleep 30; done
 fi
 
-# Fallback / rescue shell. Reboot into the normal boot slot on a hang.
+# Explicit rescue image only. Reboot into the normal boot slot on a hang.
 [ -e /dev/watchdog ] && watchdog -t 5 -T 30 /dev/watchdog && log "watchdog armed (30s)"
 ifconfig usb0 192.168.7.2 netmask 255.255.255.0 up 2>/dev/null && log "usb0 up 192.168.7.2"
-telnetd -l /bin/sh -p 23 && log "telnetd on :23"
 
 # Serial shell on the ACM port, respawned so disconnecting the terminal is harmless.
 (

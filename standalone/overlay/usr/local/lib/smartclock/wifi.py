@@ -209,3 +209,51 @@ def request(body, get_ip):
         return "ERROR Wi-Fi unavailable. Try again shortly."
     finally:
         busy.release()
+
+
+# Only the root touchscreen may operate wpa_supplicant and signal DHCP.
+# Keep this API entirely separate from the unprivileged HTTPS process.
+def get_ip():
+    import subprocess
+    ip = subprocess.run(["ip", "-4", "addr", "show", "wlan0"], capture_output=True, text=True)
+    match = re.search(r"inet (\d+\.\d+\.\d+\.\d+)", ip.stdout)
+    return match[1] if match else ""
+
+
+def serve(path="/run/clock/wifi.sock"):
+    import http.server
+    import json
+    import socketserver
+
+    class WifiHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            self.connection.settimeout(5)
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if self.path != "/api/ui/wifi" or not 0 < size <= 2048:
+                    raise ValueError()
+                body = json.loads(self.rfile.read(size))
+                if not isinstance(body, dict):
+                    raise ValueError()
+                result = request(body, get_ip).encode()
+            except (ValueError, OSError):
+                self.send_error(400)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(result)))
+            self.end_headers()
+            self.wfile.write(result)
+
+    os.umask(0o077)
+    Path(path).unlink(missing_ok=True)
+    with socketserver.UnixStreamServer(path, WifiHandler) as server:
+        os.chmod(path, 0o600)
+        server.serve_forever()
+
+
+if __name__ == "__main__":
+    serve()

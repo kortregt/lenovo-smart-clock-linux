@@ -9,7 +9,7 @@ Spotify's [Soloist builds](https://developer.spotify.com/personal/documentation/
 - Music in progress, an active or snoozed alarm, or an alarm due within 15 minutes postpones the check for 30 minutes. The clock checks again before changing files. Network errors are retried in six hours.
 - The clock downloads from Spotify over HTTPS, checks the archive size, runs the staged client's version command with the private loader and checks its platform and build date. It leaves the pairing, cache and audio libraries in place.
 - The clock swaps the executable atomically and restarts Soloist. After confirming the new process and login, it keeps the old executable as `/data/soloist/bin/soloist.previous`. If the new client fails its health check, the clock restores the previous one when safe and retries in 12 hours. A pending upgrade is checked again after a restart.
-- Review `/var/log/clockd.log` for update results and `/var/log/soloist.log` for the remaining lifetime at startup. Run `/usr/local/bin/clock-soloist --version` to check the installed build. Keep a local alarm sound available if Spotify or the network is unavailable.
+- Review `/var/log/smartclock/clockd.log` for update results and `/var/log/smartclock/soloist.log` for the remaining lifetime at startup. Run `/usr/local/bin/clock-soloist --version` to check the installed build. Keep a local alarm sound available if Spotify or the network is unavailable.
 
 To opt out, create `/data/soloist/disable-updates`. Remove that file to resume daily checks. An unfinished installation still gets its recovery check. If a future release requires different runtime libraries, those need to be updated separately.
 
@@ -54,6 +54,6 @@ for mod in libalsa-util libprotocol-native module-alsa-sink module-native-protoc
 done
 ```
 
-4. Run `/usr/local/bin/clock-soloist --version`. Use `/usr/local/bin/clock-soloist setup-api-key` and enter your own [Soloist key](https://developer.spotify.com/dashboard/soloist) at the private prompt. Run `touch /data/soloist/enabled`. With the updated inittab loaded, select **Smart Clock Audio** once in Spotify Connect. Check that `/usr/local/bin/clock-soloist ctl status` reports a login.
+4. Run `clock-prepare` after installing the private runtime to set its ownership. Run `/usr/local/bin/clock-soloist --version`. Use `/usr/local/bin/clock-soloist setup-api-key` and enter your own [Soloist key](https://developer.spotify.com/dashboard/soloist) at the private prompt. Run `touch /data/soloist/enabled`. With the updated inittab loaded, select **Smart Clock Audio** once in Spotify Connect. Check that `/usr/local/bin/clock-soloist ctl status` reports a login.
 
 For a shuffled alarm, the clock selects a random track from the library's returned list and repeats it for the ring. Liked Songs also uses the library to select a playable track. A specific saved song can start without a library query. A failed stream falls back to the configured local sound.

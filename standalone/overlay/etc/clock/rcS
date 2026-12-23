@@ -49,6 +49,20 @@ mkdir -p /run/dbus /var/lib/bluealsa
 # Saved speaker volume (audio-init leaves the amp at 0 dB)
 /usr/local/bin/clock-volume restore >/dev/null
 
+# Keep /run/clock root-owned. Only the app subdirectory is writable by media services.
+mkdir -p /run/clock/app /run/soloist
+chmod 700 /run/clock/app /run/soloist
+chown clocksvc:audio /run/clock/app /run/soloist
+chgrp audio /dev/snd/pcmC0D0p /dev/snd/controlC0
+chmod 660 /dev/snd/pcmC0D0p /dev/snd/controlC0
+chmod 600 /dev/snd/pcm*c
+# If rules cannot be installed, leave both external interfaces down.
+if ! /etc/clock/firewall; then
+    echo "Firewall failed. Offline mode." >&2
+    exit 1
+fi
+touch /run/clock/firewall-ready
+
 # USB network (gadget created by the initramfs): clock = 192.168.7.2, Mac = 192.168.7.1.
 ifconfig usb0 192.168.7.2 netmask 255.255.255.0 up
 

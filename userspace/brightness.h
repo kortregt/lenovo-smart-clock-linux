@@ -11,7 +11,10 @@
 #endif
 
 /* A missing override means Auto. Only autobright writes to the LED. */
-#define BRIGHTNESS_FILE RUNTIME_DIR "brightness"
+#ifndef HARDWARE_DIR
+#define HARDWARE_DIR RUNTIME_DIR
+#endif
+#define BRIGHTNESS_FILE HARDWARE_DIR "brightness"
 
 static inline int brightness_override(void)
 {

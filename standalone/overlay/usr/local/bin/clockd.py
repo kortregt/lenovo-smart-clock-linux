@@ -5,8 +5,12 @@ SmartClockOS Daemon (clockd)
 - Spotify library via go-librespot and optional on-device playback via Soloist
 - Alarm engine supporting uploaded custom sounds, shuffled Spotify playlists,
   smooth in-playback volume ramp, Spotify drop fallback, and Easy/Medium/Hard math challenge
-- Mobile-friendly Web UI & JSON/UI API on port 80
+- Mobile-friendly Web UI & JSON/UI API over HTTPS on port 8443
 """
+import calendar
+import hashlib
+import socket
+import ssl
 import copy
 import http.server
 from pathlib import Path
@@ -31,34 +35,37 @@ sys.path.insert(0, "/usr/local/lib/smartclock")
 import math_challenge
 import soloist
 import soloist_update
-import wifi
 
 DATA_DIR = "/data"
 SOUNDS_DIR = "/data/sounds"
 SPOTIFY_DIR = "/data/spotify"
-CONFIG_FILE = "/data/config.json"
+CONFIG_FILE = "/data/clock/config.json"
 BUILTINS = "/usr/local/share/clock/sounds"
-PAIR_FILE = "/data/phone.key"
+PAIR_FILE = "/data/clock/sessions.json"
 PAIR_CODE = f"{secrets.randbelow(1000000):06d}"
-phone_token = None
+PAIR_UNTIL = time.monotonic() + 300
+SESSION_TTL = 30 * 86400
+sessions = {}
+PHONE_LIST = "/run/clock/app/phones"
+LOCAL_SOCKET = "/run/clock/app/api.sock"
 pair_attempts = []
 upload_lock = threading.Lock()
 weather_refresh = threading.Event()
-RUN_DIR = "/run/clock"
-WEATHER_FILE = "/run/clock/weather"
-FORECAST_FILE = "/run/clock/forecast"
-SUN_FILE = "/run/clock/sun"
-MEDIA_FILE = "/run/clock/media"
-COVER_FILE = "/run/clock/cover.jpg"
-ALARM_STATE_FILE = "/run/clock/alarm"
-ALARM_NEXT_FILE = "/run/clock/alarm-next"
-SETTINGS_RUN_FILE = "/run/clock/settings.json"
-ALARMS_RUN_FILE = "/run/clock/alarms.json"
-SPOTIFY_STATE_FILE = "/run/clock/spotify_state.json"
-SOUNDS_RUN_FILE = "/run/clock/sounds.json"
-UI_SETTINGS_FILE = "/run/clock/ui_settings.txt"
-UI_ALARMS_FILE = "/run/clock/ui_alarms.txt"
-UI_SOUNDS_FILE = "/run/clock/ui_sounds.txt"
+RUN_DIR = "/run/clock/app"
+WEATHER_FILE = "/run/clock/app/weather"
+FORECAST_FILE = "/run/clock/app/forecast"
+SUN_FILE = "/run/clock/app/sun"
+MEDIA_FILE = "/run/clock/app/media"
+COVER_FILE = "/run/clock/app/cover.jpg"
+ALARM_STATE_FILE = "/run/clock/app/alarm"
+ALARM_NEXT_FILE = "/run/clock/app/alarm-next"
+SETTINGS_RUN_FILE = "/run/clock/app/settings.json"
+ALARMS_RUN_FILE = "/run/clock/app/alarms.json"
+SPOTIFY_STATE_FILE = "/run/clock/app/spotify_state.json"
+SOUNDS_RUN_FILE = "/run/clock/app/sounds.json"
+UI_SETTINGS_FILE = "/run/clock/app/ui_settings.txt"
+UI_ALARMS_FILE = "/run/clock/app/ui_alarms.txt"
+UI_SOUNDS_FILE = "/run/clock/app/ui_sounds.txt"
 WEB_UI_FILE = "/usr/local/share/smartclock/web_ui.html"
 
 LIBRESPOT_URL = "http://127.0.0.1:3678"
@@ -218,10 +225,13 @@ def get_volume():
 
 def set_volume(level, from_player=False):
     level = max(0, min(100, int(level)))
-    cmd = [VOLUME_BIN, "player" if from_player else "set", str(level)]
     try:
-        subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
-    except Exception:
+        with socket.socket(socket.AF_UNIX) as conn:
+            conn.settimeout(3)
+            conn.connect("/run/clock/volume.sock")
+            conn.sendall(f"{'player' if from_player else 'set'} {level}\n".encode())
+            conn.recv(16)
+    except OSError:
         pass
 
 
@@ -321,6 +331,9 @@ def read_config(path):
         raise ValueError("No alarm list")
     result = json.loads(json.dumps(DEFAULT_CONFIG))
     result.update(loaded)
+    # Older releases silently populated coordinates. Require fresh consent.
+    if loaded.get("weather_opt_in") is not True:
+        result["location"] = dict(DEFAULT_CONFIG["location"])
     if (result["face"] not in VALID_FACES or result["time_format"] not in (12, 24)
             or not isinstance(result["location"], dict)
             or not re.fullmatch(r"#[0-9a-fA-F]{6}", result["accent"])):
@@ -346,16 +359,43 @@ def load_config():
         save_config_locked()
 
 
-def load_pair_key():
+def valid_session(row):
+    now = time.time()
+    return row["expires"] - SESSION_TTL <= now < row["expires"]
+
+
+def save_sessions(updated):
+    global sessions
+    atomic_write(PAIR_FILE, json.dumps(updated))
+    sessions = updated
+    publish_phones()
+
+
+def publish_phones():
+    atomic_write(PHONE_LIST, "".join(f"{r['id']} {r['name']}\n" for r in sessions.values() if valid_session(r)))
+
+
+def load_sessions():
+    global sessions
     try:
-        key = Path(PAIR_FILE).read_bytes().strip()
-        if re.fullmatch(rb"[a-zA-Z0-9_-]{43}", key):
-            return key.decode("ascii")
-    except FileNotFoundError:
-        pass
-    key = secrets.token_urlsafe(32)
-    atomic_write(PAIR_FILE, key)
-    return key
+        rows = json.loads(Path(PAIR_FILE).read_text())
+        if not isinstance(rows, dict) or len(rows) > 12:
+            raise ValueError()
+        for key, row in rows.items():
+            if not (re.fullmatch("[0-9a-f]{64}", key) and re.fullmatch("[0-9a-f]{12}", row["id"])
+                    and re.fullmatch("[a-zA-Z0-9 _-]{1,20}", row["name"]) and type(row["expires"]) is int):
+                raise ValueError()
+        sessions = rows
+    except (OSError, ValueError, TypeError, KeyError):
+        sessions = {}
+    publish_phones()
+
+
+def rotate_code():
+    global PAIR_CODE, PAIR_UNTIL
+    PAIR_CODE = f"{secrets.randbelow(1000000):06d}"
+    PAIR_UNTIL = time.monotonic() + 300
+    write_ui_runtime_files_locked()
 
 
 # ---------------- HTTP Helpers ----------------
@@ -435,37 +475,12 @@ def wmo_to_cond(code, is_day=True):
     return (day_c if is_day else night_c), label
 
 
-def detect_location():
-    for url in (
-        "https://ipwho.is/",
-    ):
-        try:
-            _, data = http_json(url, timeout=8)
-            if isinstance(data, dict):
-                lat = data.get("lat") or data.get("latitude")
-                lon = data.get("lon") or data.get("longitude")
-                city = data.get("city") or ""
-                if lat is not None and lon is not None:
-                    return float(lat), float(lon), city
-        except Exception:
-            continue
-    return None
-
-
 def fetch_weather_once():
     with config_lock:
         loc = dict(config.get("location") or {})
         unit = config.get("temp_unit", "F")
     if loc.get("lat") is None or loc.get("lon") is None:
-        detected = detect_location()
-        if not detected:
-            return False
-        lat, lon, city = detected
-        with config_lock:
-            if config["location"] != loc:
-                return False
-            save_config_locked(dict(config, location={"lat": lat, "lon": lon, "city": city}))
-        loc = {"lat": lat, "lon": lon, "city": city}
+        return False
 
     tunit = "fahrenheit" if unit == "F" else "celsius"
     sym = "°F" if unit == "F" else "°C"
@@ -526,7 +541,7 @@ def fetch_weather_once():
                 pass
         return True
     except Exception as e:
-        print(f"clockd: weather fetch error: {e}", file=sys.stderr)
+        print("Weather fetch failed:", type(e).__name__, file=sys.stderr)
         return False
 
 
@@ -1251,7 +1266,7 @@ def scheduler_tick(now):
         pass
 
 
-def limit_logs(directory="/var/log"):
+def limit_logs(directory="/var/log/smartclock"):
     # Both services have open append descriptors. Truncate the same inode.
     for name in ("clockd.log", "librespot.log", "soloist.log"):
         path = Path(directory) / name
@@ -1267,12 +1282,8 @@ def limit_logs(directory="/var/log"):
 
 def alarm_scheduler_loop():
     write_alarm_state()
-    check_logs = 0
     while True:
         try:
-            if time.monotonic() >= check_logs:
-                limit_logs()
-                check_logs = time.monotonic() + 60
             now = datetime.now()
             # This board boots in 2009 until NTP sets the wall clock.
             if now.year >= 2025:
@@ -1390,12 +1401,51 @@ def save_upload(name, stream, size, suffix):
                 os.unlink(temp)
 
 
+class LocalServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    daemon_threads = True
+    local = True
+
+
 class ReusableTCPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
     allow_reuse_address = True
     daemon_threads = True
+    local = False
+
+
+class PhoneServer(ReusableTCPServer):
+    # Perform TLS negotiation inside a bounded worker, never on the accept loop.
+    def __init__(self, address, context):
+        self.slots = threading.BoundedSemaphore(12)
+        self.context = context
+        super().__init__(address, ClockHandler)
+
+    def process_request(self, request, address):
+        if not self.slots.acquire(False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, address)
+        except Exception:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request, address):
+        try:
+            request.settimeout(10)
+            with self.context.wrap_socket(request, server_side=True) as secure:
+                self.finish_request(secure, address)
+        except OSError:
+            pass
+        finally:
+            request.close()
+            self.slots.release()
 
 
 class ClockHandler(http.server.BaseHTTPRequestHandler):
+    @property
+    def local(self):
+        return self.server.local
+
     def log_message(self, fmt, *args):
         pass
 
@@ -1431,18 +1481,24 @@ class ClockHandler(http.server.BaseHTTPRequestHandler):
         return body
 
     def paired(self):
-        if self.client_address[0] == "127.0.0.1":
+        if self.local:
             return True
         cookies = SimpleCookie(self.headers.get("Cookie", ""))
-        token = cookies.get("clock")
-        if token and phone_token and secrets.compare_digest(token.value.encode(), phone_token.encode()):
-            return True
+        token = cookies.get("__Host-clock")
+        if token:
+            self.session_id = hashlib.sha256(token.value.encode()).hexdigest()
+            with config_lock:
+                row = sessions.get(self.session_id)
+                if row and valid_session(row):
+                    return True
         self.send_json({"error": "Pair your phone in Settings"}, 401)
         return False
 
     def pair_phone(self):
-        global PAIR_CODE
         body = self.read_json()
+        name = str(body.get("name") or "Phone").strip()
+        if not re.fullmatch("[a-zA-Z0-9 _-]{1,20}", name):
+            raise ValueError("Choose a short device name using letters or numbers")
         with config_lock:
             now = time.monotonic()
             pair_attempts[:] = [t for t in pair_attempts if now - t < 60]
@@ -1450,15 +1506,22 @@ class ClockHandler(http.server.BaseHTTPRequestHandler):
                 self.send_json({"error": "Try again in one minute"}, 429)
                 return
             pair_attempts.append(now)
-            if not secrets.compare_digest(str(body.get("code", "")).encode(), PAIR_CODE.encode()):
+            if now >= PAIR_UNTIL or not secrets.compare_digest(str(body.get("code", "")).encode(), PAIR_CODE.encode()):
                 self.send_json({"error": "Check the code on your clock"}, 403)
                 return
-            PAIR_CODE = f"{secrets.randbelow(1000000):06d}"
-            write_ui_runtime_files_locked()
+            updated = {k: r for k, r in sessions.items() if valid_session(r)}
+            if len(updated) >= 12:
+                raise ValueError("Remove a paired phone on the clock first")
+            token = secrets.token_urlsafe(32)
+            device = secrets.token_hex(6)
+            updated[hashlib.sha256(token.encode()).hexdigest()] = {
+                "id": device, "name": name, "expires": int(time.time()) + SESSION_TTL}
+            save_sessions(updated)
+            rotate_code()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", "11")
-        self.send_header("Set-Cookie", f"clock={phone_token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000")
+        self.send_header("Set-Cookie", f"__Host-clock={token}; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age={SESSION_TTL}")
         self.end_headers()
         self.wfile.write(b'{"ok":true}')
 
@@ -1676,7 +1739,7 @@ class ClockHandler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         try:
             origin = self.headers.get("Origin")
-            if origin and origin != "http://" + self.headers.get("Host", ""):
+            if origin and origin != "https://" + self.headers.get("Host", ""):
                 self.send_json({"error": "Invalid origin"}, 403)
                 return
             if self.path == "/api/pair":
@@ -1692,10 +1755,7 @@ class ClockHandler(http.server.BaseHTTPRequestHandler):
         global preview_event
         path = urllib.parse.urlparse(self.path).path
         if path == "/api/ui/wifi":
-            if self.client_address[0] != "127.0.0.1":
-                self.send_json({"error": "Use the clock touchscreen"}, 403)
-                return
-            self.send_text(wifi.request(self.read_json(), get_wlan_ip))
+            self.send_json({"error": "Use the clock touchscreen"}, 403)
             return
         if path == "/api/sounds/upload":
             length = int(self.headers.get("Content-Length", "0"))
@@ -1716,6 +1776,16 @@ class ClockHandler(http.server.BaseHTTPRequestHandler):
             return
 
         body = self.read_json()
+        if path == "/api/phones/revoke" and self.local:
+            with config_lock:
+                save_sessions({k: r for k, r in sessions.items() if r["id"] != body["id"]})
+            self.send_json({"ok": True})
+            return
+        if path == "/api/logout" and not self.local:
+            with config_lock:
+                save_sessions({k: r for k, r in sessions.items() if k != self.session_id})
+            self.send_json({"ok": True})
+            return
         if path == "/api/settings":
             if "location" in body:
                 loc = body["location"]
@@ -1746,7 +1816,12 @@ class ClockHandler(http.server.BaseHTTPRequestHandler):
                 if body.get("night_mode_manual"):
                     candidate["night_since"] = int(time.time())
                 if "location" in body and isinstance(body["location"], dict):
-                    candidate["location"] = body["location"]
+                    candidate["location"] = dict(body["location"], lat=round(loc["lat"], 2), lon=round(loc["lon"], 2))
+                    candidate["weather_opt_in"] = True
+                    weather_changed = True
+                if body.get("weather_off") is True:
+                    candidate["location"] = dict(DEFAULT_CONFIG["location"])
+                    candidate["weather_opt_in"] = False
                     weather_changed = True
                 save_config_locked(candidate)
             if weather_changed:
@@ -1794,7 +1869,7 @@ class ClockHandler(http.server.BaseHTTPRequestHandler):
                         ok, msg = snooze_alarm()
                         result = {"ok": ok, "message": msg}
                     elif act == "stop":
-                        bypass = self.client_address[0] != "127.0.0.1" and body.get("source") == "web"
+                        bypass = not self.local and body.get("source") == "web"
                         result = stop_alarm(allow_math_bypass=bypass)
                     elif act == "answer":
                         result = submit_math_answer(int(body.get("value")))
@@ -1988,14 +2063,57 @@ def update_when_idle(action):
             alarm_lock.release()
 
 
+def tls_context(cert, key):
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.load_cert_chain(cert, key)
+    return ctx
+
+
+def phone_maintenance():
+    # Wall time jumps at boot. Never prune persisted sessions before NTP.
+    next_update = 0
+    while True:
+        try:
+            if time.monotonic() >= next_update:
+                limit_logs()
+                with config_lock:
+                    publish_phones()
+                next_update = time.monotonic() + 60
+            with config_lock:
+                if time.monotonic() >= PAIR_UNTIL:
+                    rotate_code()
+        except OSError:
+            pass
+        time.sleep(1)
+
+
+def phone_loop():
+    # Never let a bad certificate or missing network time stop local alarms.
+    while True:
+        if time.time() >= 1735689600:
+            try:
+                ctx = tls_context("/etc/clock/tls/clock.crt", "/etc/clock/tls/clock.key")
+                with PhoneServer(("0.0.0.0", 8443), ctx) as server:
+                    with config_lock:
+                        publish_phones()
+                        write_ui_runtime_files_locked()
+                    server.serve_forever()
+            except OSError:
+                print("HTTPS unavailable, check certificate and port", file=sys.stderr)
+        time.sleep(30)
+
+
 def main():
-    global phone_token
     os.umask(0o077)
     os.makedirs(RUN_DIR, exist_ok=True)
     os.makedirs(SOUNDS_DIR, exist_ok=True)
-    phone_token = load_pair_key()
+    load_sessions()
     load_config()
-    server = ReusableTCPServer(("0.0.0.0", 80), ClockHandler)
+    Path(LOCAL_SOCKET).unlink(missing_ok=True)
+    server = LocalServer(LOCAL_SOCKET, ClockHandler)
+    threading.Thread(target=phone_maintenance, daemon=True).start()
+    threading.Thread(target=phone_loop, daemon=True).start()
     threading.Thread(target=weather_loop, daemon=True).start()
     threading.Thread(target=spotify_sync_loop, daemon=True).start()
     threading.Thread(target=alarm_scheduler_loop, daemon=True).start()

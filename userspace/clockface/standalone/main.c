@@ -17,6 +17,7 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -33,7 +34,10 @@
 #define DRAW_LINES 60
 
 #ifndef RUNTIME_DIR
-#define RUNTIME_DIR "/run/clock/"
+#define RUNTIME_DIR "/run/clock/app/"
+#define HARDWARE_DIR "/run/clock/"
+#else
+#define HARDWARE_DIR RUNTIME_DIR
 #endif
 #define WEATHER_FILE RUNTIME_DIR "weather"
 #define WEATHER_MAX_AGE (25 * 60)
@@ -45,7 +49,7 @@
 #define MEDIA_LINGER_S 25
 #define ALARM_FILE RUNTIME_DIR "alarm"
 #define ALARM_NEXT_FILE RUNTIME_DIR "alarm-next"
-#define VOLUME_FILE RUNTIME_DIR "volume"
+#define VOLUME_FILE HARDWARE_DIR "volume"
 #define UI_SETTINGS_FILE RUNTIME_DIR "ui_settings.txt"
 #define UI_ALARMS_FILE RUNTIME_DIR "ui_alarms.txt"
 #define UI_SOUNDS_FILE RUNTIME_DIR "ui_sounds.txt"
@@ -274,8 +278,8 @@ static void json_escape(const char *src, char *dst, size_t dst_len)
 #ifndef HEADLESS_TEST
 static char *http_sync_req(const char *method, const char *path, const char *body)
 {
-	int fd = socket(AF_INET, SOCK_STREAM, 0);
-	struct sockaddr_in sa;
+	int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+	struct sockaddr_un sa;
 	struct timeval tv = {.tv_sec = !strcmp(path, "/api/ui/wifi") ? 50 : 18};
 	char req[4096];
 	int req_len;
@@ -288,9 +292,8 @@ static char *http_sync_req(const char *method, const char *path, const char *bod
 	setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 	setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 	memset(&sa, 0, sizeof(sa));
-	sa.sin_family = AF_INET;
-	sa.sin_port = htons(80);
-	sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	sa.sun_family = AF_UNIX;
+	strcpy(sa.sun_path, !strcmp(path, "/api/ui/wifi") ? HARDWARE_DIR "wifi.sock" : RUNTIME_DIR "api.sock");
 	if (connect(fd, (struct sockaddr *)&sa, sizeof(sa)) < 0) {
 		close(fd);
 		return NULL;

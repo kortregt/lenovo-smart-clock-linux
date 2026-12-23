@@ -1,8 +1,10 @@
 #!/bin/sh
+if [ "$(id -u)" = 0 ]; then exec su-exec clocksvc "$0" "$@"; fi
+umask 077
 # Wi-Fi and NTP come up asynchronously on this board. The local alarms start independently.
 while ! mountpoint -q /data || [ ! -d /data/spotify ] ||
       ! ip -4 addr show wlan0 2>/dev/null | grep -q 'inet ' ||
       [ "$(date +%Y)" -lt 2025 ]; do
     sleep 2
 done
-exec /usr/local/bin/go-librespot --config_dir /data/spotify >> /var/log/librespot.log 2>&1
+exec /usr/local/bin/go-librespot --config_dir /data/spotify >> /var/log/smartclock/librespot.log 2>&1

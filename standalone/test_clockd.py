@@ -36,13 +36,15 @@ class TestClock(unittest.TestCase):
         self.replace("ring_worker", mock.Mock())
         self.replace("alarm_runtime", dict(d.alarm_runtime))
         self.replace("config", copy.deepcopy(d.DEFAULT_CONFIG))
-        self.replace("phone_token", "test-session")
+        self.replace("sessions", {})
+        self.replace("PAIR_UNTIL", d.time.monotonic() + 300)
         self.replace("pair_attempts", [])
         self.replace("pending", [])
         self.replace("fired", set())
         self.replace("sleeping", [])
         os.mkdir(d.SOUNDS_DIR)
         self.server = d.ReusableTCPServer(("127.0.0.1", 0), d.ClockHandler)
+        self.server.local = True
         self.addCleanup(self.server.server_close)
         threading.Thread(target=self.server.serve_forever, args=(.01,), daemon=True).start()
         self.addCleanup(self.server.shutdown)
@@ -59,6 +61,7 @@ class TestClock(unittest.TestCase):
                      None if body is None else json.dumps(body),
                      {"Content-Type": "application/json", **(headers or {})})
         res = conn.getresponse()
+        self.cookie = res.getheader("Set-Cookie")
         data = json.loads(res.read())
         self.assertEqual(res.status, expected, data)
         return data
@@ -95,36 +98,22 @@ class TestClock(unittest.TestCase):
         d.set_volume.assert_called_with(41, from_player=False)
 
     def test_wifi_local_only(self):
-        class Remote(d.ClockHandler):
-            def setup(self):
-                super().setup()
-                self.client_address = ("192.0.2.1", 0)
-
-        with mock.patch.object(d.wifi, "request", return_value="LIST Not connected") as wifi:
-            conn = http.client.HTTPConnection(*self.server.server_address, timeout=4)
-            self.addCleanup(conn.close)
-            conn.request("POST", "/api/ui/wifi", '{"action":"scan"}', {"Content-Type": "application/json"})
-            self.assertEqual(conn.getresponse().read(), b"LIST Not connected")
-            self.server.RequestHandlerClass = Remote
-            self.request("ui/wifi", {"action": "scan"}, expected=401)
-            self.request("ui/wifi", {"action": "connect"}, {"Cookie": "clock=test-session"}, 403)
-            wifi.assert_called_once_with({"action": "scan"}, d.get_wlan_ip)
+        self.server.local = False
+        self.request("ui/wifi", {"action": "scan"}, expected=401)
+        self.request("pair", {"code": d.PAIR_CODE})
+        self.request("ui/wifi", {"action": "connect"}, {"Cookie": self.cookie.split(";")[0]}, 403)
 
     def test_phone_stop(self):
         d.trigger_alarm(dict(d.config["alarms"][0], math="medium"))
         body = {"action": "stop", "source": "web", "occurrence": d.alarm_runtime["occurrence"]}
         self.assertFalse(self.request("alarms/action", body)["ok"])
-        class Remote(d.ClockHandler):
-            def setup(self):
-                super().setup()
-                self.client_address = ("192.0.2.1", 0)
-        self.server.RequestHandlerClass = Remote
+        self.server.local = False
         self.request("state", expected=401)
         self.request("alarms/action", body, expected=401)
         self.request("pair", {"code": "invalid"}, expected=403)
         code = d.PAIR_CODE
         self.assertTrue(self.request("pair", {"code": code})["ok"])
-        cookie = {"Cookie": "clock=test-session"}
+        cookie = {"Cookie": self.cookie.split(";")[0]}
         self.request("alarms/action", body, {**cookie, "Origin": "https://example.com"}, 403)
         self.assertTrue(self.request("alarms/action", body, cookie)["ok"])
         self.assertEqual(d.alarm_runtime["state"], "idle")
@@ -315,9 +304,49 @@ class TestClock(unittest.TestCase):
         self.assertTrue(d.config["alarms"][0]["enabled"])
         self.assertTrue(list(p.parent.glob(p.name + ".bad-*")))
         Path(d.PAIR_FILE).write_bytes(b"")
-        key = d.load_pair_key()
-        self.assertEqual(len(key), 43)
-        self.assertEqual(key, d.load_pair_key())
+        d.load_sessions()
+        self.assertEqual(d.sessions, {})
+
+    def test_expired_code_and_pairing_limits(self):
+        self.server.local = False
+        d.PAIR_UNTIL = 0
+        for _ in range(6):
+            self.request("pair", {"code": d.PAIR_CODE}, expected=403)
+        self.request("pair", {"code": d.PAIR_CODE}, expected=429)
+        self.assertFalse(d.sessions)
+
+    def test_sessions(self):
+        self.server.local = False
+        phones = []
+        for name in ["Red", "Blue"]:
+            self.request("pair", {"code": d.PAIR_CODE, "name": name})
+            self.assertIn("Secure; HttpOnly; SameSite=Strict", self.cookie)
+            phones.append({"Cookie": self.cookie.split(";")[0]})
+        self.assertNotEqual(*phones)
+        self.assertNotIn(phones[0]["Cookie"].split("=")[1], Path(d.PAIR_FILE).read_text())
+        d.load_sessions()
+        self.request("state", headers=phones[0])
+        device = next(iter(d.sessions.values()))["id"]
+        self.request("phones/revoke", {"id": device}, phones[1], 404)
+        self.server.local = True
+        self.request("phones/revoke", {"id": device})
+        self.server.local = False
+        self.request("state", headers=phones[0], expected=401)
+        self.request("state", headers=phones[1])
+        with mock.patch.object(d.time, "time", return_value=d.time.time() + d.SESSION_TTL):
+            self.request("state", headers=phones[1], expected=401)
+        self.request("logout", {}, phones[1])
+        self.request("state", headers=phones[1], expected=401)
+
+    def test_weather_opt_in(self):
+        self.replace("http_json", mock.Mock())
+        self.assertFalse(d.fetch_weather_once())
+        d.http_json.assert_not_called()
+        self.request("settings", {"location": {"lat": 21.1234, "lon": 35.9123, "city": "Test"}})
+        self.assertEqual(d.config["location"]["lat"], 21.12)
+        self.request("settings", {"weather_off": True})
+        self.assertFalse(d.fetch_weather_once())
+        d.http_json.assert_not_called()
 
     def test_log_limit(self):
         with tempfile.TemporaryDirectory() as folder:

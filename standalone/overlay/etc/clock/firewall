@@ -1,0 +1,24 @@
+#!/bin/sh
+# The standalone clock owns these filter tables. Linux 4.4 needs legacy xtables.
+set -eu
+for cmd in iptables-legacy ip6tables-legacy; do
+    "$cmd" -P INPUT DROP
+    "$cmd" -P FORWARD DROP
+    "$cmd" -F INPUT
+    "$cmd" -A INPUT -i lo -j ACCEPT
+    if [ "$cmd" = iptables-legacy ]; then
+        for chain in CLOCK_ADMIN CLOCK_MUSIC; do
+            "$cmd" -N "$chain" 2>/dev/null || "$cmd" -F "$chain"
+        done
+        # Match every SSH packet before conntrack so locking cuts existing sessions too.
+        "$cmd" -A INPUT -p tcp --dport 22 -j CLOCK_ADMIN
+        "$cmd" -A INPUT -p tcp --dport 22 -j DROP
+        "$cmd" -A INPUT -i wlan0 -p udp --sport 67 --dport 68 -j ACCEPT
+        "$cmd" -A INPUT -i wlan0 -p tcp --dport 8443 -j ACCEPT
+        "$cmd" -A INPUT -i wlan0 -p udp -d 224.0.0.251 --dport 5353 -j ACCEPT
+        "$cmd" -A INPUT -i wlan0 -p tcp -j CLOCK_MUSIC
+    else
+        "$cmd" -A INPUT -p ipv6-icmp -j ACCEPT
+    fi
+    "$cmd" -A INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+done

@@ -1,0 +1,13 @@
+#!/bin/sh
+# All writable app directories live below root-owned parents. Drop privileges
+# before opening logs, parsing network data or loading any player from /data.
+set -eu
+umask 077
+while ! mountpoint -q /data || [ ! -d /data/clock ]; do sleep 2; done
+export HOME=/data/clock
+case "$1" in
+    daemon) exec su-exec clocksvc /bin/sh -c 'exec /usr/bin/python3 -I /usr/local/bin/clockd.py >>/var/log/smartclock/clockd.log 2>&1' ;;
+    spotify) exec su-exec clocksvc /usr/local/bin/clock-spotify ;;
+    soloist) exec su-exec clocksvc /usr/local/bin/clock-soloist ;;
+    *) exit 1 ;;
+esac

@@ -1,0 +1,51 @@
+#!/bin/sh
+# Run once as root after staging the overlay and before the first reboot.
+set -eu
+umask 077
+mountpoint -q /data
+for cmd in iptables-legacy ip6tables-legacy su-exec curl openssl python3 dropbear bluetoothctl bt-agent; do
+    command -v "$cmd" >/dev/null || { echo "Missing $cmd" >&2; exit 1; }
+done
+for cmd in iptables-legacy ip6tables-legacy; do
+    "$cmd" -V | grep -q legacy || { echo "Need legacy $cmd" >&2; exit 1; }
+    "$cmd" -S INPUT >/dev/null
+done
+iptables-legacy -m time -h >/dev/null
+iptables-legacy -m conntrack -h >/dev/null
+ip6tables-legacy -m conntrack -h >/dev/null
+curl -V | grep -qi UnixSockets
+python3 -I -c 'import hashlib, ssl; assert hasattr(hashlib,"scrypt")'
+test -s /root/.ssh/authorized_keys
+test -s /etc/clock/tls/clock.crt
+test -s /etc/clock/tls/clock.key
+python3 -I -c 'import ssl; ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain("/etc/clock/tls/clock.crt", "/etc/clock/tls/clock.key")'
+if ! id clocksvc >/dev/null 2>&1; then
+    adduser -S -D -H -s /sbin/nologin -h /data/clock -G audio clocksvc
+fi
+test "$(id -u clocksvc)" != 0
+test "$(id -gn clocksvc)" = audio
+# Separate private group for TLS and the volume socket.
+grep -q '^clockapp:' /etc/group || addgroup -S clockapp
+id -nG clocksvc | tr " " "\n" | grep -qx clockapp || addgroup clocksvc clockapp
+chown -R root:clockapp /etc/clock/tls
+chmod 750 /etc/clock/tls
+chmod 640 /etc/clock/tls/clock.key /etc/clock/tls/clock.crt
+mkdir -p /data/security /data/clock /data/sounds /var/log/smartclock
+chown root:root /data/security
+chmod 700 /data/security
+for name in config.json config.json.good; do
+    if [ -f /data/"$name" ] && [ ! -e /data/clock/"$name" ]; then
+        cp /data/"$name" /data/clock/
+    fi
+done
+for dir in /data/clock /data/spotify /data/soloist /data/sounds /var/log/smartclock; do
+    [ -d "$dir" ] || continue
+    test ! -L "$dir"
+    chown -Rh clocksvc:audio "$dir"
+    chmod 700 "$dir"
+done
+su-exec clocksvc /bin/sh -ec 'test -r /etc/clock/tls/clock.key; test -w /data/clock; test ! -w /data/security'
+if [ -f /etc/clock/admin-ip ]; then
+    python3 -I -c 'import ipaddress; ipaddress.IPv4Address(open("/etc/clock/admin-ip").read().strip())'
+fi
+echo "Clock services prepared. Confirm recovery access and reboot while idle."
