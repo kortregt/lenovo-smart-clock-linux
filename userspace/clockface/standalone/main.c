@@ -276,7 +276,7 @@ static char *http_sync_req(const char *method, const char *path, const char *bod
 {
 	int fd = socket(AF_INET, SOCK_STREAM, 0);
 	struct sockaddr_in sa;
-	struct timeval tv = {.tv_sec = 18, .tv_usec = 0};
+	struct timeval tv = {.tv_sec = !strcmp(path, "/api/ui/wifi") ? 50 : 18};
 	char req[4096];
 	int req_len;
 	size_t cap = 4096, len = 0;
@@ -402,15 +402,15 @@ static void http_post_async(const char *path, const char *body)
 {
 	post(path, body, SILENT);
 }
-struct get_arg {
+struct request_arg {
 	int kind;
 	unsigned epoch;
-	char path[512];
+	char path[512], body[320];
 };
-static void *get_thread(void *arg)
+static void *request_thread(void *arg)
 {
-	struct get_arg *ga = arg;
-	char *result = http_sync_req("GET", ga->path, NULL);
+	struct request_arg *ga = arg;
+	char *result = http_sync_req(*ga->body ? "POST" : "GET", ga->path, *ga->body ? ga->body : NULL);
 	pthread_mutex_lock(&http_mu);
 	if (ga->epoch == http_epoch) {
 		free(http_job_body);
@@ -422,7 +422,7 @@ static void *get_thread(void *arg)
 	free(ga);
 	return NULL;
 }
-static void cancel_search(void)
+static void cancel_page_request(void)
 {
 	pthread_mutex_lock(&http_mu);
 	++http_epoch;
@@ -431,20 +431,29 @@ static void cancel_search(void)
 	http_job_kind = 0;
 	pthread_mutex_unlock(&http_mu);
 }
-static void http_get_async(int kind, const char *path)
+/* One active page request. Leaving a page discards its late response. */
+static bool page_request(int kind, const char *path, const char *body)
 {
-	struct get_arg *ga = calloc(1, sizeof *ga);
+	struct request_arg *ga = calloc(1, sizeof *ga);
 	pthread_t th;
 	if (!ga)
-		return;
-	cancel_search();
+		return false;
+	cancel_page_request();
 	ga->kind = kind;
 	ga->epoch = http_epoch;
 	snprintf(ga->path, sizeof ga->path, "%s", path);
-	if (!pthread_create(&th, NULL, get_thread, ga))
-		pthread_detach(th);
-	else
+	if (body)
+		snprintf(ga->body, sizeof ga->body, "%s", body);
+	if (pthread_create(&th, NULL, request_thread, ga)) {
 		free(ga);
+		return false;
+	}
+	pthread_detach(th);
+	return true;
+}
+static void http_get_async(int kind, const char *path)
+{
+	page_request(kind, path, NULL);
 }
 static uint32_t tick_ms(void)
 {

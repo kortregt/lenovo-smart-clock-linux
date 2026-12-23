@@ -9,9 +9,21 @@
 #include <stdbool.h>
 static atomic_int stop_requests;
 static atomic_bool reject_answer;
-static atomic_int play_requests;
+static atomic_int play_requests, joins;
 static char *http_sync_req(const char *method, const char *path, const char *body)
 {
+	if (!strcmp(path, "/api/ui/wifi")) {
+		assert(!strcmp(method, "POST"));
+		if (!strcmp(body, "{\"action\":\"scan\"}"))
+			return strdup("LIST Not connected\n486f6d65 psk Home\n43616665 open Cafe");
+		joins++;
+		if (strstr(body, "\"mode\":\"open\"")) {
+			assert(strstr(body, "\"password\":\"\""));
+			return strdup("ERROR No IP address received.");
+		}
+		assert(strstr(body, "\"ssid\":\"486f6d65\"") && strstr(body, "\"password\":\"qqqqqqq^\""));
+		return strdup("OK 192.0.2.4");
+	}
 	if (!strcmp(path, "/api/spotify/play")) {
 		assert(!strcmp(body, "{\"uri\":\"spotify:track:test\",\"shuffle\":false}"));
 		return strdup(play_requests++ ? "{\"ok\": true}" : "{\"ok\": false}");
@@ -128,6 +140,46 @@ static void test_brightness(void)
 	assert(home_visible());
 	unlink(BACKLIGHT_LED);
 }
+static void wait_wifi(enum view expected)
+{
+	for (int i = 0; i < 500 && (view != expected || (expected == WIFI && !wifi_count)); i++) {
+		usleep(1000);
+		responses();
+	}
+	assert(view == expected && wifi_count == 2);
+	advance(120);
+}
+static void test_wifi(void)
+{
+	tap(350, 124, WIFI);
+	wait_wifi(WIFI);
+	tap(75, 40, SYSTEM);
+	tap(350, 124, WIFI);
+	wait_wifi(WIFI);
+	tap(698, 42, WIFI);
+	wait_wifi(WIFI);
+	tap(230, 260, WIFI_INPUT);
+	assert(!joins);
+	press(694, 42, 120);
+	release();
+	wait_wifi(WIFI);
+	assert(joins == 1 && !strcmp(wifi_status, "No IP address received."));
+	tap(230, 180, WIFI_INPUT);
+	assert(lv_textarea_get_password_mode(wifi_password));
+	tap(108, 211, WIFI_INPUT);
+	tap(694, 42, WIFI_INPUT);
+	assert(joins == 1);
+	tap(75, 40, WIFI);
+	tap(230, 180, WIFI_INPUT);
+	assert(!*lv_textarea_get_text(wifi_password));
+	for (int i = 0; i < 7; i++)
+		tap(108, 211, WIFI_INPUT);
+	tap(528, 125, WIFI_INPUT);
+	press(730, 432, 120); /* Keyboard check mark */
+	release();
+	wait_wifi(SYSTEM);
+	assert(joins == 2 && !strcmp(cur_ip, "192.0.2.4"));
+}
 int main(void)
 {
 	char dir[] = "/tmp/clock-ui-XXXXXX";
@@ -155,6 +207,7 @@ int main(void)
 	tap(340, 180, QUICK);
 	tap(650, 380, STYLE);
 	tap(715, 42, SYSTEM);
+	test_wifi();
 	tap(416, 44, GALLERY);
 	tap(82, 42, HOME);
 	press(330, 180, 800);
@@ -260,6 +313,6 @@ int main(void)
 	unlink(UI_SOUNDS_FILE);
 	unlink(FORECAST_FILE);
 	assert(!chdir("/") && !rmdir(dir));
-	puts("Touch navigation, brightness and forecast swipes, editor and math keypad passed");
+	puts("Touch navigation, Wi-Fi, brightness and forecast swipes, editor and math keypad passed");
 	return 0;
 }

@@ -94,6 +94,22 @@ class TestClock(unittest.TestCase):
         self.assertEqual(d.alarm_runtime["state"], "idle")
         d.set_volume.assert_called_with(41, from_player=False)
 
+    def test_wifi_local_only(self):
+        class Remote(d.ClockHandler):
+            def setup(self):
+                super().setup()
+                self.client_address = ("192.0.2.1", 0)
+
+        with mock.patch.object(d.wifi, "request", return_value="LIST Not connected") as wifi:
+            conn = http.client.HTTPConnection(*self.server.server_address, timeout=4)
+            self.addCleanup(conn.close)
+            conn.request("POST", "/api/ui/wifi", '{"action":"scan"}', {"Content-Type": "application/json"})
+            self.assertEqual(conn.getresponse().read(), b"LIST Not connected")
+            self.server.RequestHandlerClass = Remote
+            self.request("ui/wifi", {"action": "scan"}, expected=401)
+            self.request("ui/wifi", {"action": "connect"}, {"Cookie": "clock=test-session"}, 403)
+            wifi.assert_called_once_with({"action": "scan"}, d.get_wlan_ip)
+
     def test_phone_stop(self):
         d.trigger_alarm(dict(d.config["alarms"][0], math="medium"))
         body = {"action": "stop", "source": "web", "occurrence": d.alarm_runtime["occurrence"]}

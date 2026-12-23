@@ -66,14 +66,19 @@ ifconfig usb0 192.168.7.2 netmask 255.255.255.0 up
 		[ -e $d/btmtksdio.ko ] && insmod $d/btmtksdio.ko 2>/dev/null && break
 	done
 	for i in $(seq 1 40); do [ -e /sys/class/net/wlan0 ] && break; sleep 0.5; done
-	if [ -e /sys/class/net/wlan0 ] && grep -q '^network=' /etc/wpa_supplicant/wpa_supplicant.conf; then
+	# Start even without profiles so the touchscreen can scan on first boot.
+	if [ -e /sys/class/net/wlan0 ]; then
+		umask 077
+		chmod 600 /etc/wpa_supplicant/wpa_supplicant.conf
 		wpa_supplicant -B -i wlan0 -c /etc/wpa_supplicant/wpa_supplicant.conf
-		udhcpc -b -i wlan0 -p /run/udhcpc.wlan0.pid
+		umask 022
+		/sbin/udhcpc -b -i wlan0 -p /run/udhcpc.wlan0.pid
 	fi
-	# Time: there is no usable RTC, so the clock starts in 2009. Wait (up to 60 s) for DHCP
+	# Time: there is no usable RTC, so the clock starts in 2009. Wait for DHCP
 	# and DNS, step the clock once, then keep it synced. (busybox ntpd; chrony 4.8 refused to
 	# accept any source here: "No suitable source for synchronisation".)
-	for i in $(seq 1 60); do ip route | grep -q '^default' && [ -s /etc/resolv.conf ] && break; sleep 1; done
+	set +x  # The first Wi-Fi setup can take arbitrarily long. Keep the log bounded.
+	until ip route | grep -q '^default' && [ -s /etc/resolv.conf ]; do sleep 2; done
 	ntpd -n -q -p pool.ntp.org
 	ntpd -p pool.ntp.org
 ) > /var/log/wifi.log 2>&1 &

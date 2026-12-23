@@ -31,6 +31,7 @@ sys.path.insert(0, "/usr/local/lib/smartclock")
 import math_challenge
 import soloist
 import soloist_update
+import wifi
 
 DATA_DIR = "/data"
 SOUNDS_DIR = "/data/sounds"
@@ -1690,6 +1691,12 @@ class ClockHandler(http.server.BaseHTTPRequestHandler):
     def handle_post(self):
         global preview_event
         path = urllib.parse.urlparse(self.path).path
+        if path == "/api/ui/wifi":
+            if self.client_address[0] != "127.0.0.1":
+                self.send_json({"error": "Use the clock touchscreen"}, 403)
+                return
+            self.send_text(wifi.request(self.read_json(), get_wlan_ip))
+            return
         if path == "/api/sounds/upload":
             length = int(self.headers.get("Content-Length", "0"))
             # Allow for form headers and the boundary in addition to the file itself.

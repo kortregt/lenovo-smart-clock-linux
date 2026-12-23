@@ -108,6 +108,9 @@ enum view {
 	GALLERY,
 	STYLE,
 	SYSTEM,
+	WIFI,
+	WIFI_INPUT,
+	WIFI_JOIN,
 	ALARMS,
 	EDIT,
 	LEVELS,
@@ -132,15 +135,17 @@ static bool home_visible(void)
 }
 static void home(void)
 {
+	if (view == WIFI_INPUT)
+		lv_obj_clean(page);
 	view = HOME;
-	cancel_search();
+	cancel_page_request();
 	lv_obj_set_hidden(page, true);
 	lv_obj_set_hidden(np_panel, true);
 	hide_forecast(NULL);
 }
 static void screen(enum view v)
 {
-	cancel_search();
+	cancel_page_request();
 	view = v;
 	lv_obj_clean(page);
 	lv_obj_set_style_bg_opa(page, v == BRIGHTNESS ? LV_OPA_40 : LV_OPA_COVER, 0);
@@ -160,6 +165,7 @@ static void pick_settings(lv_event_t *e)
 {
 	settings(user_id(e));
 }
+#include "wifi.h"
 static void change_setting(lv_event_t *e)
 {
 	int k = user_id(e);
@@ -253,17 +259,23 @@ static void settings(int tab)
 				outline(sw, W_);
 		}
 	} else {
+		lv_obj_t *wifi = box(page, 24, 88, 752, 78, CARD, 20);
+		bind_click(wifi, wifi_scan, 0);
+		text_at(wifi, semi(28), W_, LV_SYMBOL_WIFI "  Wi-Fi", LV_ALIGN_LEFT_MID, 20, 0);
+		text_at(wifi, semi(25), AMB, *cur_ip ? "Change network  " LV_SYMBOL_RIGHT
+						    : "Join a network  " LV_SYMBOL_RIGHT,
+			LV_ALIGN_RIGHT_MID, -24, 0);
+		title(page, 34, 182, 730, "Connect your phone on the same Wi-Fi", 25, W_);
 		char url[128];
-		snprintf(url, sizeof url, "http://%s", *cur_ip ? cur_ip : "…");
-		title(page, 34, 108, 730, "Connect your phone on the same Wi-Fi", 30, W_);
-		title(page, 34, 157, 730, url, 40, AMB);
-		lv_obj_t *pair = box(page, 30, 230, 740, 78, CARD, 20);
-		title(pair, 20, 20, 410, "Phone pairing code", 28, W_);
+		snprintf(url, sizeof url, "http://%s", cur_ip);
+		title(page, 34, 216, 730, *cur_ip ? url : "Join Wi-Fi to see the clock’s address", 32, AMB);
+		lv_obj_t *pair = box(page, 24, 268, 752, 72, CARD, 20);
+		title(pair, 20, 19, 410, "Phone pairing code", 28, W_);
 		text_at(pair, semi(38), AMB, pair_code, LV_ALIGN_RIGHT_MID, -24, 0);
-		title(page, 34, 342, 730,
+		title(page, 34, 362, 730,
 		      sp_connected ? "Spotify connected" : "Spotify · Select Smart Clock in Spotify Connect",
 		      29, GRN);
-		title(page, 34, 403, 730, *cur_city ? cur_city : "Set your weather location from your phone",
+		title(page, 34, 416, 730, *cur_city ? cur_city : "Set your weather location from your phone",
 		      25, G_);
 	}
 }
