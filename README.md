@@ -17,7 +17,8 @@ browser. The clock runs its own alarm scheduler without a Home Assistant server.
 ## Using the clock
 
 Tap the time to open **Alarms, Music, Forecast, Faces, Night mode** or **Settings**.
-Swipe for the forecast or long-press the time to browse [all 12 clock faces](standalone/overlay/usr/local/share/clock/thumbs/).
+Swipe up to adjust **brightness** or turn automatic brightness back on. Swipe
+sideways or down for the forecast. Long-press the time to browse [all 12 clock faces](standalone/overlay/usr/local/share/clock/thumbs/).
 
 - **Alarms** — Set up to six alarms. Choose repeat days, a sound and an optional math
   challenge. Each snooze lasts nine minutes. Math alarms allow one snooze.

@@ -3,6 +3,7 @@
 #include <string.h>
 #define HEADLESS_TEST
 #define RUNTIME_DIR "./"
+#define BACKLIGHT_LED "./led"
 #define main device_main
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -77,6 +78,56 @@ static void fixture(const char *name, const char *text)
 	fputs(text, fp);
 	assert(!fclose(fp));
 }
+static void swipe_up(void)
+{
+	press(400, 420, 80);
+	press(400, 310, 80);
+	press(400, 170, 80);
+	release();
+	assert(view == BRIGHTNESS && lv_obj_is_hidden(forecast_panel));
+}
+static void test_brightness(void)
+{
+	assert(brightness_level(1) == 1 && brightness_level(100) == 255);
+	for (int i = 1; i <= 100; i++)
+		assert(brightness_percent(brightness_level(i)) == i);
+	fixture(BRIGHTNESS_FILE, "101\n");
+	assert(!brightness_override());
+	assert(!unlink(BRIGHTNESS_FILE));
+	fixture(BACKLIGHT_LED, "128\n");
+	swipe_up();
+	assert(brightness_auto && lv_slider_get_value(brightness_slider) == 51);
+	assert(access(BRIGHTNESS_FILE, F_OK) != 0);
+	tap(680, 326, BRIGHTNESS);
+	assert(brightness_override() == 51);
+	tap(680, 326, BRIGHTNESS);
+	fixture(BACKLIGHT_LED, "255\n");
+	advance(240);
+	assert(!strcmp(lv_label_get_text(brightness_label), "100%"));
+	press(730, 404, 80);
+	press(400, 404, 80);
+	assert(!brightness_auto && brightness_override() == lv_slider_get_value(brightness_slider));
+	press(56, 404, 80);
+	release();
+	assert(brightness_override() == 1);
+	tap(400, 144, HOME);
+	swipe_up();
+	assert(!brightness_auto && lv_slider_get_value(brightness_slider) == 1);
+	tap(744, 404, BRIGHTNESS);
+	assert(brightness_override() == 100);
+	tap(680, 326, BRIGHTNESS);
+	assert(brightness_auto && access(BRIGHTNESS_FILE, F_OK) != 0);
+	press(390, 294, 80);
+	press(390, 432, 80);
+	release();
+	assert(home_visible());
+	lv_obj_set_hidden(np_pill, false);
+	swipe_up();
+	assert(lv_obj_is_hidden(np_panel));
+	advance(8400);
+	assert(home_visible());
+	unlink(BACKLIGHT_LED);
+}
 int main(void)
 {
 	char dir[] = "/tmp/clock-ui-XXXXXX";
@@ -100,6 +151,7 @@ int main(void)
 	lv_indev_set_type(touch, LV_INDEV_TYPE_POINTER);
 	lv_indev_set_read_cb(touch, read_pointer);
 	advance(120);
+	test_brightness();
 	tap(340, 180, QUICK);
 	tap(650, 380, STYLE);
 	tap(715, 42, SYSTEM);
@@ -149,6 +201,7 @@ int main(void)
 		assert(play_requests == i + 1 && !strcmp(lv_label_get_text(toast_lbl), msg));
 	}
 	home();
+	swipe_up();
 	fixture(
 	    ALARM_FILE,
 	    "state=ringing\nlabel=Morning\nmath_idx=1\nmath_total=3\nmath_q=9 × 7 + 14\nsnoozes_left=1\n");
@@ -207,6 +260,6 @@ int main(void)
 	unlink(UI_SOUNDS_FILE);
 	unlink(FORECAST_FILE);
 	assert(!chdir("/") && !rmdir(dir));
-	puts("Touch navigation, forecast swipe, editor and math keypad passed");
+	puts("Touch navigation, brightness and forecast swipes, editor and math keypad passed");
 	return 0;
 }
