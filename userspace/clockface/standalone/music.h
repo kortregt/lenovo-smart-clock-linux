@@ -194,14 +194,7 @@ static void browse(enum view v)
 		lv_textarea_set_text(input, query);
 		lv_obj_add_event_cb(input, show_keyboard, LV_EVENT_CLICKED, NULL);
 		button(page, 624, 92, 152, 66, "Search", CARD, GRN, do_search, 0);
-		keyboard = lv_keyboard_create(page);
-		lv_keyboard_set_textarea(keyboard, input);
-		lv_obj_set_size(keyboard, 800, 306);
-		lv_obj_align(keyboard, LV_ALIGN_BOTTOM_MID, 0, 0);
-		lv_obj_set_style_text_font(keyboard, f_tiny, LV_PART_ITEMS);
-		lv_obj_set_style_bg_color(keyboard, lv_color_hex(0x101012), 0);
-		lv_obj_set_style_bg_color(keyboard, lv_color_hex(CARD2), LV_PART_ITEMS);
-		lv_obj_set_style_text_color(keyboard, lv_color_hex(W_), LV_PART_ITEMS);
+		keyboard = touch_keyboard(input);
 		lv_obj_set_style_bg_color(input, lv_color_hex(CARD), 0);
 		lv_obj_set_style_text_color(input, lv_color_hex(W_), 0);
 		lv_obj_add_event_cb(keyboard, do_search, LV_EVENT_READY, NULL);

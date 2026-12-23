@@ -120,3 +120,15 @@ static void copy_text(char *dst, size_t n, const char *s)
 	dst[len] = 0;
 }
 #define COPY(dst, src) copy_text(dst, sizeof(dst), src)
+static lv_obj_t *touch_keyboard(lv_obj_t *input)
+{
+	lv_obj_t *keyboard = lv_keyboard_create(page);
+	lv_keyboard_set_textarea(keyboard, input);
+	lv_obj_set_size(keyboard, 800, 306);
+	lv_obj_align(keyboard, LV_ALIGN_BOTTOM_MID, 0, 0);
+	lv_obj_set_style_text_font(keyboard, f_tiny, LV_PART_ITEMS);
+	lv_obj_set_style_bg_color(keyboard, lv_color_hex(0x101012), 0);
+	lv_obj_set_style_bg_color(keyboard, lv_color_hex(CARD2), LV_PART_ITEMS);
+	lv_obj_set_style_text_color(keyboard, lv_color_hex(W_), LV_PART_ITEMS);
+	return keyboard;
+}

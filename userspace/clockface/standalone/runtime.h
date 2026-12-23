@@ -224,7 +224,9 @@ static void responses(void)
 	http_job_kind = 0;
 	http_job_body = NULL;
 	pthread_mutex_unlock(&http_mu);
-	if (kind)
+	if (kind == WIFI || kind == WIFI_JOIN)
+		wifi_results(kind, body);
+	else if (kind)
 		music_results(kind, body);
 	free(body);
 	while (done) {
