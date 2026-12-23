@@ -30,9 +30,10 @@
 #include <linux/i2c.h>
 #include <linux/i2c-dev.h>
 
+#include "brightness.h"
+
 #define I2C_DEV		"/dev/i2c-0"
 #define LTR578_ADDR	0x53
-#define LED		"/sys/class/leds/lcd-backlight/brightness"
 #define LUX_FILE	"/run/clock/lux"
 #define CONF		"/etc/clock/autobright.conf"
 
@@ -136,7 +137,7 @@ static double curve(double reading)
 
 static int led_get(void)
 {
-	FILE *f = fopen(LED, "r");
+	FILE *f = fopen(BACKLIGHT_LED, "r");
 	int v = 128;
 
 	if (f) {
@@ -149,7 +150,7 @@ static int led_get(void)
 
 static void led_set(int v)
 {
-	FILE *f = fopen(LED, "w");
+	FILE *f = fopen(BACKLIGHT_LED, "w");
 
 	if (f) {
 		fprintf(f, "%d\n", v);
@@ -174,6 +175,7 @@ int main(int argc, char **argv)
 	const double k = 1 - exp(-TICK_MS / 1000.0 / FADE_TAU);
 	struct timespec tick = { 0, TICK_MS * 1000000L };
 	int standalone = access("/usr/local/bin/clockd.py", F_OK) == 0;
+	int manual = 0;
 	int since_read = 0, lux_tick = 0, shown, boost_ticks = 0;
 
 	if (argc > 1 && !strcmp(argv[1], "-v"))
@@ -232,19 +234,28 @@ int main(int argc, char **argv)
 						raw, avg, target, level);
 			}
 		}
+		/* Keep sampling for night mode even when the slider owns the target. */
+		int percent = standalone ? brightness_override() : 0;
+		if (percent != manual) {
+			manual = percent;
+			boost_ticks = 0;
+			if (manual)
+				level = brightness_level(manual);
+		}
+		double desired = manual ? brightness_level(manual) : target;
 		if (boost_requested) {
 			boost_requested = 0;
 			boost_ticks = BOOST_S * 1000 / TICK_MS;
 		}
 		/* fade in log space; gentle boost at night so taps don't blind you */
 		if (boost_ticks > 0) {
-			double boost = standalone && avg < 8.0 ? fmin(NIGHT_BOOST, fmax(16.0, target * 2.5))
-						 : fmin(255, fmax(BOOST_LEVEL, target * 2));
+			double boost = standalone && avg < 8.0 ? fmin(NIGHT_BOOST, fmax(16.0, desired * 2.5))
+						 : fmin(255, fmax(BOOST_LEVEL, desired * 2));
 
 			boost_ticks--;
-			level = exp(log(level) + (log(boost) - log(level)) * k * 3);
+			level = exp(log(level) + (log(fmax(desired, boost)) - log(level)) * k * 3);
 		} else {
-			level = exp(log(level) + (log(target) - log(level)) * k);
+			level = exp(log(level) + (log(desired) - log(level)) * k);
 		}
 		if ((int)lround(level) != shown) {
 			shown = lround(level);

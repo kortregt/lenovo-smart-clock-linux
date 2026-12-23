@@ -379,6 +379,11 @@ static void tick_ui(lv_timer_t *timer)
 	poll_alarm();
 	responses();
 	read_settings();
+	uint32_t idle_ms = view == QUICK || view == BRIGHTNESS ? 8000 : PANEL_IDLE_MS;
+	if (lv_obj_is_hidden(ring_panel) && !home_visible() && lv_display_get_inactive_time(NULL) > idle_ms)
+		home();
+	if (view == BRIGHTNESS && brightness_auto && !lv_slider_is_dragged(brightness_slider))
+		refresh_brightness(0);
 	if (file_changed(UI_ALARMS_FILE, &alarms) && view == ALARMS)
 		open_alarm_list();
 	time_t now = time(NULL);
@@ -445,9 +450,6 @@ static void tick_ui(lv_timer_t *timer)
 			lv_anim_pause(a);
 	}
 	poll_media_cb(NULL);
-	if (lv_obj_is_hidden(ring_panel) &&
-	    lv_display_get_inactive_time(NULL) > (view == QUICK ? 8000 : PANEL_IDLE_MS) && !home_visible())
-		home();
 }
 static void setup_ui(void)
 {
@@ -468,6 +470,8 @@ static void setup_ui(void)
 	lv_obj_add_event_cb(face, gesture, LV_EVENT_GESTURE, NULL);
 	create_forecast_panel(scr);
 	create_now_playing(scr);
+	lv_obj_set_gesture_bubble(np_pill, false);
+	lv_obj_add_event_cb(np_pill, gesture, LV_EVENT_GESTURE_UP, NULL);
 	page = mk_panel(scr);
 	ring_panel = mk_panel(scr);
 	lv_obj_set_style_pad_all(page, 0, 0);

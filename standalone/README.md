@@ -4,7 +4,8 @@ This fork’s **standalone alarm clock** installs as an application overlay on a
 
 ## Daily use
 
-- Tap the time for Alarms, Music, Forecast, Faces, Night mode and Settings. Swipe for the forecast or long-press to open the face gallery.
+- Tap the time for Alarms, Music, Forecast, Faces, Night mode and Settings. Swipe sideways or down for the forecast or long-press to open the face gallery.
+- Swipe up on the clock face to open **Brightness**. Drag the slider to set a manual level from 1% to 100%. Tap **Use Auto** to restore sensor control. Tap **Auto on** to lock the current level. Manual brightness lasts until you turn Auto back on or reboot. Automatic night mode still follows the light sensor. Tap above the panel, swipe down or wait eight seconds to close it.
 - Settings → Style controls weather scenes, clock motion, automatic night mode, static or animated weather icons, analog numerals, time format, temperature and accent. Scenes follow the weather on supported faces. Flip, Orbit, Words, Nixie and Night have dedicated backgrounds. Motion pauses under panels and in automatic or manual night mode. The quick night override clears at the next known sunrise.
 - On the same trusted Wi-Fi, open the address in Settings → System in your phone browser and enter the six-digit code. Each pairing rotates the code. The browser remembers the clock for up to a year. To revoke all sessions, remove the phone key at `/data/phone.key` and restart clockd while idle. The local HTTP service is unencrypted. Keep it on a trusted LAN and do not expose port 80 to the Internet.
 - From Sounds, upload a WAV, MP3, Ogg, Opus, M4A, AAC or FLAC file under 50 MB. Audio must be decodable by FFmpeg. Choose a different name for a replacement. The built-in chime remains available when a file is missing or fails to play.

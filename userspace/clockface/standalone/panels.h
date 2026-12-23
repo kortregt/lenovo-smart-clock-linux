@@ -1,3 +1,5 @@
+#include "../../brightness.h"
+
 struct alarm_rec {
 	int id;
 	bool enabled;
@@ -102,6 +104,7 @@ static lv_obj_t *mk_roller(lv_obj_t *parent, const char *opts, bool inf, int w, 
 enum view {
 	HOME,
 	QUICK,
+	BRIGHTNESS,
 	GALLERY,
 	STYLE,
 	SYSTEM,
@@ -140,6 +143,7 @@ static void screen(enum view v)
 	cancel_search();
 	view = v;
 	lv_obj_clean(page);
+	lv_obj_set_style_bg_opa(page, v == BRIGHTNESS ? LV_OPA_40 : LV_OPA_COVER, 0);
 	lv_obj_set_hidden(page, false);
 	lv_obj_move_foreground(page);
 }
@@ -330,11 +334,123 @@ static void long_press(lv_event_t *e)
 	if (home_visible())
 		settings(GALLERY);
 }
+static lv_obj_t *brightness_slider, *brightness_label, *auto_button;
+static bool brightness_auto;
+
+static void refresh_brightness(int percent)
+{
+	if (!percent) {
+		FILE *f = fopen(BACKLIGHT_LED, "r");
+		int level;
+		if (f && fscanf(f, "%d", &level) == 1)
+			percent = brightness_percent(LV_CLAMP(1, level, 255));
+		if (f)
+			fclose(f);
+	}
+	char value[12] = "—";
+	if (percent) {
+		lv_slider_set_value(brightness_slider, percent, LV_ANIM_OFF);
+		snprintf(value, sizeof value, "%d%%", percent);
+	}
+	set_text_if(brightness_label, value);
+}
+
+static void display_brightness(int percent)
+{
+	brightness_auto = !percent;
+	lv_obj_set_style_bg_color(auto_button, lv_color_hex(brightness_auto ? AMB : CARD2), 0);
+	lv_obj_t *label = lv_obj_get_child(auto_button, 0);
+	lv_obj_set_style_text_color(label, lv_color_hex(brightness_auto ? 0 : W_), 0);
+	set_text_if(label, brightness_auto ? "Auto on" : "Use Auto");
+	refresh_brightness(percent);
+}
+
+static bool set_brightness(int percent)
+{
+	if (!percent)
+		return !unlink(BRIGHTNESS_FILE) || errno == ENOENT;
+	FILE *f = fopen(BRIGHTNESS_FILE ".tmp", "w");
+	if (!f)
+		return false;
+	bool ok = fprintf(f, "%d\n", percent) > 0;
+	if (fclose(f) || !ok || rename(BRIGHTNESS_FILE ".tmp", BRIGHTNESS_FILE)) {
+		unlink(BRIGHTNESS_FILE ".tmp");
+		return false;
+	}
+	return true;
+}
+
+static void change_brightness(lv_event_t *e)
+{
+	int percent = lv_slider_get_value(brightness_slider);
+	if (lv_event_get_target(e) == auto_button && !brightness_auto)
+		percent = 0;
+	if (!set_brightness(percent)) {
+		show_toast("Could not change brightness");
+		percent = brightness_override();
+	}
+	display_brightness(percent);
+}
+
+static void slide_up(void *obj, int32_t y)
+{
+	lv_obj_set_y(obj, y);
+}
+static void dismiss_brightness(lv_event_t *e)
+{
+	lv_indev_wait_release(lv_indev_active());
+	home();
+}
+static void open_brightness(void)
+{
+	screen(BRIGHTNESS);
+	lv_obj_t *outside = box(page, 0, 0, 800, 480, 0, 0);
+	lv_obj_set_style_bg_opa(outside, LV_OPA_TRANSP, 0);
+	lv_obj_set_clickable(outside, true);
+	lv_obj_add_event_cb(outside, close_page, LV_EVENT_SHORT_CLICKED, NULL);
+	lv_obj_t *sheet = box(page, 16, 274, 768, 190, CARD, 32);
+	lv_obj_set_clickable(sheet, true);
+	lv_obj_t *targets[] = {outside, sheet};
+	for (int i = 0; i < 2; i++) {
+		lv_obj_set_gesture_bubble(targets[i], false);
+		lv_obj_add_event_cb(targets[i], dismiss_brightness, LV_EVENT_GESTURE_DOWN, NULL);
+	}
+	box(sheet, 348, 12, 72, 6, 0x68686e, 3);
+	text_at(sheet, semi(32), W_, "Brightness", LV_ALIGN_TOP_LEFT, 36, 36);
+	brightness_label = text_at(sheet, semi(32), AMB, "", LV_ALIGN_TOP_LEFT, 222, 36);
+	auto_button = button(sheet, 572, 24, 164, 64, "", CARD2, W_, change_brightness, 0);
+	brightness_slider = lv_slider_create(sheet);
+	lv_obj_set_pos(brightness_slider, 54, 116);
+	lv_obj_set_size(brightness_slider, 660, 28);
+	lv_obj_set_ext_click_area(brightness_slider, 26);
+	lv_obj_set_style_bg_color(brightness_slider, lv_color_hex(0x48484a), 0);
+	lv_obj_set_style_bg_opa(brightness_slider, LV_OPA_COVER, 0);
+	lv_obj_set_style_bg_color(brightness_slider, lv_color_hex(AMB), LV_PART_INDICATOR);
+	lv_obj_set_style_bg_color(brightness_slider, lv_color_hex(W_), LV_PART_KNOB);
+	lv_obj_set_style_pad_all(brightness_slider, 12, LV_PART_KNOB);
+	lv_slider_set_range(brightness_slider, 1, 100);
+	display_brightness(brightness_override());
+	lv_obj_add_event_cb(brightness_slider, change_brightness, LV_EVENT_VALUE_CHANGED, NULL);
+	if (motion && !night && cur_face != FACE_STANDBY_NIGHT) {
+		lv_anim_t a;
+		lv_anim_init(&a);
+		lv_anim_set_var(&a, sheet);
+		lv_anim_set_values(&a, SCREEN_H, 274);
+		lv_anim_set_exec_cb(&a, slide_up);
+		lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+		lv_anim_set_duration(&a, 180);
+		lv_anim_start(&a);
+	}
+}
 static void gesture(lv_event_t *e)
 {
 	if (home_visible()) {
-		lv_indev_wait_release(lv_indev_active());
-		open_forecast();
+		lv_indev_t *touch = lv_indev_active();
+		lv_indev_wait_release(touch);
+		if (lv_indev_get_gesture_dir(touch) == LV_DIR_TOP)
+			open_brightness();
+		else
+			open_forecast();
 	}
 }
 static void edit_row(lv_event_t *e)

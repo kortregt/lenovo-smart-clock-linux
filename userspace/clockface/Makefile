@@ -45,7 +45,7 @@ standalone: $(OUT)/smartclock $(OUT)/nixie/.ready
 $(OUT)/smartclock: $(OUT)/standalone.o $(OUT)/liblvgl.a
 	$(CXX) -o $@ $^ $(LDFLAGS) -lpthread
 
-$(OUT)/standalone.o: standalone/main.c $(wildcard standalone/*.h) lv_conf.h $(wildcard meteocons/*.json ha-icons/*.png)
+$(OUT)/standalone.o: standalone/main.c ../brightness.h $(wildcard standalone/*.h) lv_conf.h $(wildcard meteocons/*.json ha-icons/*.png)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c -o $@ $<
 
@@ -65,7 +65,7 @@ test-standalone: $(OUT)/touch-test
 $(OUT)/touch-test: $(OUT)/touch-test.o $(OUT)/liblvgl.a
 	$(CXX) -o $@ $^ $(LDFLAGS) -lpthread
 
-$(OUT)/touch-test.o: standalone/test_touch.c standalone/main.c $(wildcard standalone/*.h) lv_conf.h
+$(OUT)/touch-test.o: standalone/test_touch.c standalone/main.c ../brightness.h $(wildcard standalone/*.h) lv_conf.h
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -DART_DIR='"$(abspath ../../standalone/overlay/usr/local/share/clock)/"' -c -o $@ $<
 
